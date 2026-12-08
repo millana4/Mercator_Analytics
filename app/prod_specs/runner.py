@@ -65,6 +65,8 @@ class Item:
     selection: Selection
     action: str = ""
     source: Analysis | None = None
+    current: Analysis | None = None  # сохранённый анализ страты на момент запуска
+    now: datetime | None = None  # момент запуска: день строки истории и время нового анализа
 
 
 # ---------- Вспомогательные ----------
@@ -176,6 +178,24 @@ def _card_ids(selections: list[Selection]) -> list[str]:
     return sorted({str(c) for s in selections for c in s.cards["card_id"]})
 
 
+def _record_history(item: Item, selection: Selection, result: dict | None,
+                    analyzed_at: datetime | None, store) -> None:
+    """Строка истории признаков страты за этот запуск - и при пересчёте, и когда состав
+    не менялся (тогда частоты прежние): без этого в динамике были бы дыры между запусками.
+    Результат без частот признаков в историю не попадает."""
+    frequencies = (result or {}).get("frequencies")
+    if not frequencies:
+        return
+    run_at = item.now or datetime.now()
+    row = item.set_row
+    store.record_history({
+        "set_id": str(row["set_id"]), "marketplace": str(row["marketplace"]),
+        "category": str(row["category"]), "geo": str(row["geo"]),
+        "stratum_id": item.stratum_id, "stratum_label": item.label,
+        "run_date": run_at.date(), "analyzed_at": analyzed_at or run_at,
+        "n_cards": selection.n_cards, "frequencies": frequencies})
+
+
 # ---------- Шаг 2 с повторами ----------
 
 def analyze_with_retries(selection: Selection, attrs_by_card: dict[str, dict], call_llm,
@@ -211,6 +231,7 @@ def _finish(item: Item, selection: Selection, attrs_all: dict, core, store, slee
         stats["failed"] += 1
         return
     store.save(_record(item, selection, result, result.get("model")))
+    _record_history(item, selection, result, item.now, store)
     stats["partial" if partial else "analyzed"] += 1
     logger.info("Страта «%s»: анализ записан (карточек %d%s)", item.label, selection.n_cards,
                 ", не все размечены" if partial else "")
@@ -307,7 +328,7 @@ def run_prod_specs(only_strata: list[str] | None = None, dry_run: bool = False,
                                 plan.labels[sid], plan.suitable.get(sid, 0), policies.PROD_SPECS_MIN_CARDS)
                     stats["too_few"] += 1
 
-    items = [Item(plan.set_row, sid, plan.labels.get(sid, sid), selection)
+    items = [Item(plan.set_row, sid, plan.labels.get(sid, sid), selection, now=now)
              for plan in plans for sid, selection in plan.selections.items()
              if wanted is None or sid in wanted]
     for item in items:
@@ -315,6 +336,7 @@ def run_prod_specs(only_strata: list[str] | None = None, dry_run: bool = False,
         source = None if force else store.find_source(item.selection.selection_hash)
         item.action = decide(item.selection, current, source, force)
         item.source = source if item.action == STATUS_COPY else None
+        item.current = current
         stats[{STATUS_SKIP: "skipped", STATUS_COPY: "copied", STATUS_ANALYZE: "to_analyze"}[item.action]] += 1
 
     to_analyze = [i for i in items if i.action == STATUS_ANALYZE]
@@ -328,9 +350,11 @@ def run_prod_specs(only_strata: list[str] | None = None, dry_run: bool = False,
     for item in items:
         if item.action == STATUS_SKIP:
             store.set_label(item.stratum_id, item.label)     # формат подписи мог измениться
+            _record_history(item, item.selection, item.current.result, item.current.analyzed_at, store)
         elif item.action == STATUS_COPY:
             store.save(_record(item, item.selection, dict(item.source.result), item.source.model,
                                copied_from=item.source.stratum_id))
+            _record_history(item, item.selection, item.source.result, item.source.analyzed_at, store)
             logger.info("Страта «%s»: состав совпал со стратой %s - результат скопирован",
                         item.label, item.source.stratum_id)
 

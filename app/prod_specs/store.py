@@ -3,9 +3,10 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app.db.models import ProdSpecsAnalysis
+from app.db.models import ProdSpecsAnalysis, ProdSpecsHistory
 from app.db.session import SessionLocal
 
 
@@ -35,6 +36,24 @@ def find_source(session: Session, selection_hash: str) -> ProdSpecsAnalysis | No
     return session.scalar(select(ProdSpecsAnalysis).where(
         ProdSpecsAnalysis.selection_hash == selection_hash
     ).order_by(ProdSpecsAnalysis.analyzed_at.desc()).limit(1))
+
+
+def record_history(session: Session, record: dict) -> None:
+    """Строка истории признаков страты за день запуска. Повторный запуск в тот же день
+    заменяет строку (одна запись на страту и день).
+    record: stratum_id, set_id, marketplace, category, geo, stratum_label, run_date,
+    analyzed_at, n_cards, frequencies."""
+    values = {"stratum_id": UUID(str(record["stratum_id"])),
+              "source_set_id": UUID(str(record["set_id"])),
+              "marketplace": str(record["marketplace"]), "category": str(record["category"]),
+              "geo": str(record["geo"]), "stratum_label": str(record["stratum_label"])[:512],
+              "run_date": record["run_date"], "analyzed_at": record["analyzed_at"],
+              "n_cards": int(record["n_cards"]), "frequencies": record["frequencies"]}
+    stmt = pg_insert(ProdSpecsHistory).values(**values)
+    update = {k: v for k, v in values.items() if k not in ("stratum_id", "run_date")}
+    session.execute(stmt.on_conflict_do_update(
+        constraint="uq_prod_specs_history_stratum_date", set_=update))
+    session.flush()
 
 
 def save_analysis(session: Session, record: dict) -> ProdSpecsAnalysis:
@@ -111,6 +130,11 @@ class SqlStore:
     def save(self, record: dict) -> None:
         with self._factory() as session:
             save_analysis(session, record)
+            session.commit()
+
+    def record_history(self, record: dict) -> None:
+        with self._factory() as session:
+            record_history(session, record)
             session.commit()
 
     def set_label(self, stratum_id: str, label: str) -> bool:

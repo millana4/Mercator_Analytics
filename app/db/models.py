@@ -1,8 +1,8 @@
 # ---------- Таблицы результатов аналитики (своя база analytics) ----------
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import (BigInteger, Boolean, DateTime, Float, ForeignKey,
+from sqlalchemy import (BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Index,
                         Integer, String, Text, UniqueConstraint, func)
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -201,4 +201,34 @@ class ProdSpecsAnalysis(Base):
 
     __table_args__ = (
         UniqueConstraint("stratum_id", name="uq_prod_specs_analysis_stratum"),
+    )
+
+
+class ProdSpecsHistory(Base):
+    """История признаков товаров-маячков: по одной строке на страту за каждый недельный запуск.
+    prod_specs_analysis хранит только последний анализ (новый заменяет прежний, а при том же
+    составе карточек анализ вообще не пересчитывается), поэтому динамика признаков берётся
+    отсюда. run_date - день запуска, analyzed_at - когда получен анализ, из которого взяты
+    частоты (при том же составе карточек частоты те же, линия на графике плоская).
+    Ссылки на сет и страту - UUID без внешнего ключа, база чужая. Строка остаётся после
+    вывода сета: страты разных сетов связываются по подписи (stratum_label)."""
+    __tablename__ = "prod_specs_history"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    stratum_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True))
+    source_set_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True))
+    marketplace: Mapped[str] = mapped_column(String(64))
+    category: Mapped[str] = mapped_column(String(64))
+    geo: Mapped[str] = mapped_column(String(128))
+    stratum_label: Mapped[str] = mapped_column(String(512))
+
+    run_date: Mapped[date] = mapped_column(Date)
+    analyzed_at: Mapped[datetime] = mapped_column(DateTime)
+    n_cards: Mapped[int] = mapped_column(Integer)
+    # признак -> [{value, count, share}], как result["frequencies"] анализа страты
+    frequencies: Mapped[dict] = mapped_column(JSONB)
+
+    __table_args__ = (
+        UniqueConstraint("stratum_id", "run_date", name="uq_prod_specs_history_stratum_date"),
+        Index("ix_prod_specs_history_series", "marketplace", "category", "geo", "run_date"),
     )

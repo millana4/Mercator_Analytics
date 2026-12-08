@@ -1,9 +1,10 @@
 # ---------- Рекомендации по закупкам: запись и чтение анализов страт (настоящий Postgres) ----------
-from uuid import uuid4
+from datetime import date, datetime
+from uuid import UUID, uuid4
 
-from app.db.models import ProdSpecsAnalysis
-from app.prod_specs.store import (delete_not_in_sets, find_source, get_analysis, save_analysis,
-                                  set_label)
+from app.db.models import ProdSpecsAnalysis, ProdSpecsHistory
+from app.prod_specs.store import (delete_not_in_sets, find_source, get_analysis, record_history,
+                                  save_analysis, set_label)
 from sqlalchemy import func, select
 
 
@@ -73,3 +74,60 @@ def test_set_label(db_session):
     assert get_analysis(db_session, stratum).stratum_label == "Худи, девочки"
     assert set_label(db_session, stratum, "Худи, девочки") is False
     assert set_label(db_session, str(uuid4()), "Худи, девочки") is False
+
+
+# ---------- История признаков ----------
+
+def history_record(stratum, set_id, run_date=date(2026, 12, 8), n_cards=12) -> dict:
+    return {"set_id": set_id, "marketplace": "ozon", "category": "kids_clothing", "geo": "СПб",
+            "stratum_id": stratum, "stratum_label": "Блузы и рубашки, девочки: Рубашка",
+            "run_date": run_date, "analyzed_at": datetime(2026, 12, 6, 4, 5), "n_cards": n_cards,
+            "frequencies": {"style": [{"value": "прямой", "count": 8, "share": 0.667}]}}
+
+
+def history_rows(db_session, stratum):
+    return list(db_session.scalars(select(ProdSpecsHistory).where(
+        ProdSpecsHistory.stratum_id == UUID(stratum)).order_by(ProdSpecsHistory.run_date)))
+
+
+def test_history_row_is_written(db_session):
+    stratum, set_id = str(uuid4()), str(uuid4())
+
+    record_history(db_session, history_record(stratum, set_id))
+
+    row, = history_rows(db_session, stratum)
+    assert row.run_date == date(2026, 12, 8) and row.n_cards == 12
+    assert row.analyzed_at == datetime(2026, 12, 6, 4, 5)
+    assert row.frequencies["style"][0]["value"] == "прямой"
+    assert row.category == "kids_clothing" and row.stratum_label.startswith("Блузы")
+
+
+def test_history_same_day_replaces_row(db_session):
+    stratum, set_id = str(uuid4()), str(uuid4())
+    record_history(db_session, history_record(stratum, set_id, n_cards=12))
+
+    record_history(db_session, history_record(stratum, set_id, n_cards=9))
+
+    row, = history_rows(db_session, stratum)
+    assert row.n_cards == 9
+
+
+def test_history_different_days_keep_both_rows(db_session):
+    stratum, set_id = str(uuid4()), str(uuid4())
+
+    record_history(db_session, history_record(stratum, set_id, run_date=date(2026, 12, 1)))
+    record_history(db_session, history_record(stratum, set_id, run_date=date(2026, 12, 8)))
+
+    assert [r.run_date for r in history_rows(db_session, stratum)] == [date(2026, 12, 1),
+                                                                       date(2026, 12, 8)]
+
+
+def test_history_survives_when_analysis_is_deleted(db_session):
+    stratum, kept_set = str(uuid4()), str(uuid4())
+    save_analysis(db_session, record(stratum, kept_set))
+    record_history(db_session, history_record(stratum, kept_set))
+
+    delete_not_in_sets(db_session, [str(uuid4())])           # сет выведен, анализ удалён
+
+    assert get_analysis(db_session, stratum) is None
+    assert len(history_rows(db_session, stratum)) == 1

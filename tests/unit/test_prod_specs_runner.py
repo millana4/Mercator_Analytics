@@ -90,6 +90,7 @@ class FakeStore:
         self.rows: dict[str, tuple[str, Analysis]] = {}     # stratum_id -> (set_id, анализ)
         self.saved: list[dict] = []
         self.labels: dict[str, str] = {}                    # stratum_id -> подпись
+        self.history: dict[tuple, dict] = {}                # (stratum_id, run_date) -> строка истории
 
     def get(self, stratum_id):
         row = self.rows.get(stratum_id)
@@ -108,6 +109,9 @@ class FakeStore:
             stratum_id=record["stratum_id"], selection_hash=record["selection_hash"],
             prompt_version=record["result"].get("prompt_version"), model=record["model"],
             result=record["result"]))
+
+    def record_history(self, record):
+        self.history[(record["stratum_id"], record["run_date"])] = record
 
     def set_label(self, stratum_id, label):
         if stratum_id not in self.rows:
@@ -560,3 +564,97 @@ def test_main_passes_wait_and_poll_options(monkeypatch):
     assert captured["poll_seconds"] == 20
     assert captured["wait_hours"] == 0.5
     assert captured["only_strata"] == [A[:8]]
+
+
+# ---------- История признаков по запускам ----------
+
+FREQ = {"style": [{"value": "прямой", "count": 8, "share": 0.67}]}
+
+
+def test_history_row_is_written_for_new_analysis():
+    connector = FakeConnector()
+    core, store = FakeCore(connector), FakeStore()
+
+    def cards_with_style(card_ids):               # у размеченных карточек есть признак «фасон»
+        ids = [c for c in card_ids if c in connector.labeled]
+        return pd.DataFrame({"card_id": ids, "prompt_version": ["v1"] * len(ids),
+                             "attrs": [{"style": "прямой"}] * len(ids)})
+    connector.get_prod_specs_cards = cards_with_style
+
+    run(connector, core, store, only_strata=[A[:8]])
+
+    row = store.history[(A, NOW.date())]
+    assert row["frequencies"]["style"] == [{"value": "прямой", "count": 12, "share": 1.0}]
+    assert row["n_cards"] == 12 and row["analyzed_at"] == NOW
+    assert row["stratum_label"] == "Худи, девочки" and row["set_id"] == SET_ID
+    assert row["marketplace"] == "ozon" and row["category"] == "kids_clothing"
+
+
+def test_history_row_is_written_when_composition_is_unchanged():
+    connector = FakeConnector()
+    core, store = FakeCore(connector), FakeStore()
+    store.rows[A] = (SET_ID, analysis(h=selection_hash(A_SKUS), stratum=A,
+                                      result={"frequencies": FREQ}))
+
+    stats = run(connector, core, store, only_strata=[A[:8]])
+
+    assert stats["skipped"] == 1 and store.saved == []
+    row = store.history[(A, NOW.date())]
+    assert row["frequencies"] == FREQ and row["n_cards"] == 12
+    assert row["analyzed_at"] == NOW         # у прежнего анализа времени нет - берётся день запуска
+
+
+def test_history_keeps_analysis_time_of_unchanged_composition():
+    connector = FakeConnector()
+    core, store = FakeCore(connector), FakeStore()
+    analyzed = datetime(2026, 11, 15, 4, 5)
+    prev = Analysis(stratum_id=A, selection_hash=selection_hash(A_SKUS), prompt_version=None,
+                    model="m", result={"frequencies": FREQ}, analyzed_at=analyzed)
+    store.rows[A] = (SET_ID, prev)
+
+    run(connector, core, store, only_strata=[A[:8]])
+
+    assert store.history[(A, NOW.date())]["analyzed_at"] == analyzed
+
+
+def test_history_row_for_copy_uses_source_result():
+    connector = FakeConnector()
+    core, store = FakeCore(connector), FakeStore()
+    store.rows["old-stratum"] = ("old-set", analysis(
+        h=selection_hash(A_SKUS), stratum="old-stratum", result={"frequencies": FREQ}))
+
+    stats = run(connector, core, store, only_strata=[A[:8]])
+
+    assert stats["copied"] == 1
+    assert store.history[(A, NOW.date())]["frequencies"] == FREQ
+
+
+def test_second_run_on_another_day_adds_a_row_and_same_day_replaces_it():
+    connector = FakeConnector()
+    core, store = FakeCore(connector), FakeStore()
+    store.rows[A] = (SET_ID, analysis(h=selection_hash(A_SKUS), stratum=A,
+                                      result={"frequencies": FREQ}))
+    next_week = datetime(2026, 11, 15, 4, 0)
+
+    run(connector, core, store, only_strata=[A[:8]])
+    run(connector, core, store, only_strata=[A[:8]])
+    assert len(store.history) == 1                       # тот же день - одна строка
+
+    clock = Clock()
+    run_prod_specs(connector=connector, core=core, store=store, sleep=clock.sleep,
+                   clock=clock.time, now=next_week, only_strata=[A[:8]])
+    assert sorted(d for _, d in store.history) == [NOW.date(), next_week.date()]
+
+
+def test_no_history_without_frequencies_and_on_dry_run():
+    connector = FakeConnector()
+    core, store = FakeCore(connector), FakeStore()
+    store.rows[A] = (SET_ID, analysis(h=selection_hash(A_SKUS), stratum=A, result={"groups": []}))
+
+    run(connector, core, store, only_strata=[A[:8]])
+    assert store.history == {}                           # в результате нет частот признаков
+
+    store.rows[A] = (SET_ID, analysis(h=selection_hash(A_SKUS), stratum=A,
+                                      result={"frequencies": FREQ}))
+    run(connector, core, store, only_strata=[A[:8]], dry_run=True)
+    assert store.history == {}                           # пробный запуск ничего не пишет
