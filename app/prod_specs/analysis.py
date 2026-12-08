@@ -24,17 +24,22 @@ from app.prod_specs.stratum_selection import Selection
 PROMPT_VERSION = "v4"
 
 SCALAR_FIELDS = ("garment_type", "silhouette", "length", "sleeve", "neckline",
-                 "pockets", "fabric", "print", "style")
+                 "pockets", "fabric", "insulation_weight", "print", "style")
 LIST_FIELDS = ("closure", "hardware", "decor", "colors")
 # Порядок показа признаков; extra - признаки, которых нет в схеме.
 FIELD_ORDER = ("garment_type", "silhouette", "length", "sleeve", "neckline", "closure",
-               "hardware", "decor", "pockets", "fabric", "print", "colors", "style", "extra")
+               "hardware", "decor", "pockets", "fabric", "insulation_weight", "print", "colors",
+               "style", "extra")
 FIELD_LABELS = {
     "garment_type": "вид изделия", "silhouette": "фасон", "length": "длина", "sleeve": "рукав",
     "neckline": "воротник и вырез", "closure": "застёжка", "hardware": "фурнитура",
-    "decor": "декор", "pockets": "карманы", "fabric": "ткань", "print": "принт",
+    "decor": "декор", "pockets": "карманы", "fabric": "ткань",
+    "insulation_weight": "плотность утеплителя", "print": "принт",
     "colors": "цвета", "style": "стиль", "extra": "прочее",
 }
+# Плотность утеплителя, г/м²: границы корзин. Ядро записывает число, частоты считаются по корзинам
+# («до 100», «100–150», «150–200», «200–300», «300 и больше»): нижняя граница входит в корзину.
+INSULATION_BUCKETS = (100, 150, 200, 300)
 
 OTHER_TITLE = "Прочее"
 MAX_NAME_CHARS = 120
@@ -139,8 +144,24 @@ def _clean_value(value) -> str | None:
     return text or None
 
 
+def _weight_bucket(text: str | None) -> str | None:
+    """Плотность утеплителя (число г/м² из ядра) -> корзина INSULATION_BUCKETS; не число - None."""
+    match = re.search(r"\d+(?:[.,]\d+)?", text or "")
+    if not match:
+        return None
+    grams = float(match.group().replace(",", "."))
+    edges = INSULATION_BUCKETS
+    if grams < edges[0]:
+        return f"до {edges[0]} г/м²"
+    for low, high in zip(edges, edges[1:]):
+        if low <= grams < high:
+            return f"{low}–{high} г/м²"
+    return f"{edges[-1]} г/м² и больше"
+
+
 def field_values(attrs: dict, field: str) -> list[str]:
-    """Значения признака карточки без повторов, в нижнем регистре. Для extra - названия."""
+    """Значения признака карточки без повторов, в нижнем регистре. Для extra - названия;
+    для insulation_weight - корзина плотности утеплителя."""
     value = attrs.get(field)
     if field == "extra":
         items = [i.get("name") for i in value if isinstance(i, dict)] if isinstance(value, list) else []
@@ -151,6 +172,8 @@ def field_values(attrs: dict, field: str) -> list[str]:
     out: list[str] = []
     for item in items:
         text = _clean_value(item)
+        if field == "insulation_weight":
+            text = _weight_bucket(text)
         if text and text not in out:
             out.append(text)
     return out

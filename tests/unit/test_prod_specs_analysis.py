@@ -6,7 +6,7 @@ import pytest
 
 from app.prod_specs.analysis import (AnalysisError, PROMPT_VERSION, SCALAR_FIELDS, analyze_selection,
                                      attrs_by_card_id, build_result, feature_frequencies,
-                                     system_prompt, user_prompt)
+                                     field_values, system_prompt, user_prompt)
 from app.prod_specs.stratum_selection import Selection, selection_hash
 
 
@@ -42,6 +42,33 @@ def answer(*groups, intro="Всего товаров: {n}.") -> str:
     if intro is not None:
         data = {"intro": intro, **data}
     return json.dumps(data, ensure_ascii=False)
+
+
+# ---------- Плотность утеплителя ----------
+
+def test_insulation_weight_is_grouped_into_buckets():
+    assert field_values(attrs(insulation_weight="80"), "insulation_weight") == ["до 100 г/м²"]
+    assert field_values(attrs(insulation_weight="100"), "insulation_weight") == ["100–150 г/м²"]
+    assert field_values(attrs(insulation_weight="149"), "insulation_weight") == ["100–150 г/м²"]
+    assert field_values(attrs(insulation_weight="150"), "insulation_weight") == ["150–200 г/м²"]
+    assert field_values(attrs(insulation_weight="250"), "insulation_weight") == ["200–300 г/м²"]
+    assert field_values(attrs(insulation_weight="300"), "insulation_weight") == ["300 г/м² и больше"]
+    assert field_values(attrs(insulation_weight="150 г/м²"), "insulation_weight") == ["150–200 г/м²"]
+
+
+def test_insulation_weight_not_a_number_or_missing_is_ignored():
+    assert field_values(attrs(insulation_weight="нет"), "insulation_weight") == []
+    assert field_values(attrs(), "insulation_weight") == []
+    assert field_values({"garment_type": "куртка"}, "insulation_weight") == []   # старая разметка
+
+
+def test_frequencies_count_insulation_weight_by_bucket():
+    cards = [attrs(insulation_weight=w) for w in ("120", "149", "150", "80", "300", "350")]
+
+    freq = feature_frequencies(cards)["insulation_weight"]
+
+    assert [(i["value"], i["count"]) for i in freq] == [
+        ("100–150 г/м²", 2), ("300 г/м² и больше", 2), ("150–200 г/м²", 1), ("до 100 г/м²", 1)]
 
 
 # ---------- Частоты ----------
