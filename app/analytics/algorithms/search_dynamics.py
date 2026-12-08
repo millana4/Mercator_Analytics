@@ -18,6 +18,11 @@ STATUS_HIGH = "high"               # повторяемость выше обы�
 REPEAT_COLUMNS = ["run_at", "prev_run", "strata_n", "repeat_pct", "enough_strata"]
 INDICATOR_COLUMNS = ["run_at", "prev_run", "strata_n", "repeat_pct",
                      "normal_pct", "band_low", "band_high", "z", "status"]
+# Страты, вышедшие за свой коридор в день точки: сколько карточек было и осталось,
+# повторяемость страты, её обычное значение, коридор, отклонение и в какую сторону вышла
+# (STATUS_LOW - ниже коридора, STATUS_HIGH - выше)
+BREAKDOWN_COLUMNS = ["run_at", "stratum_id", "prev_n", "kept_n", "repeat_pct",
+                     "normal_pct", "band_low", "band_high", "z", "status"]
 WEATHER_COLUMNS = ["run_at", "temp_mean", "temp_now", "temp_min", "temp_max", "precip",
                    "cloud_mean", "sky", "precip_kind"]
 
@@ -48,11 +53,7 @@ def repeatability_24h(snapshots: pd.DataFrame, strata_total: int) -> pd.DataFram
     if daily.empty:
         return pd.DataFrame(columns=REPEAT_COLUMNS)
 
-    # Множества SKU собираются явно: для строкового типа pandas («string»,
-    # как в канонической схеме) groupby().agg(set) возвращает списки, а не множества.
-    by_run: dict[pd.Timestamp, dict[str, set]] = {}
-    for (run_at, stratum_id), skus in daily.groupby(["run_at", "stratum_id"])["sku"]:
-        by_run.setdefault(pd.Timestamp(run_at), {})[str(stratum_id)] = set(skus)
+    by_run = _skus_by_run(daily)
     gap = pd.Timedelta(hours=policies.SEARCH_GAP_HOURS)
     min_strata = math.ceil(policies.SEARCH_MIN_STRATA_SHARE * strata_total)
 
@@ -70,6 +71,67 @@ def repeatability_24h(snapshots: pd.DataFrame, strata_total: int) -> pd.DataFram
                      "enough_strata": total > 0 and len(common) >= min_strata})
     return pd.DataFrame(rows, columns=REPEAT_COLUMNS)
 
+def _skus_by_run(daily: pd.DataFrame) -> dict[pd.Timestamp, dict[str, set]]:
+    """Суточные снимки -> {время снимка: {страта: множество sku}}. Множества собираются явно:
+    для строкового типа pandas («string», как в канонической схеме) groupby().agg(set)
+    возвращает списки, а не множества."""
+    by_run: dict[pd.Timestamp, dict[str, set]] = {}
+    for (run_at, stratum_id), skus in daily.groupby(["run_at", "stratum_id"])["sku"]:
+        by_run.setdefault(pd.Timestamp(run_at), {})[str(stratum_id)] = set(skus)
+    return by_run
+
+
+def stratum_breakdown(snapshots: pd.DataFrame, run_ats) -> pd.DataFrame:
+    """Для суточных снимков run_ats (дней всех точек ряда): поисковые запросы (страты),
+    у которых повторяемость в этот день вышла за их собственный коридор. Если выхода не было,
+    страта в день не попадает.
+
+    Для каждой страты строится ряд повторяемости |A∩B| / |A| · 100% по парам снимков через
+    SEARCH_GAP_HOURS (страта должна быть в обоих снимках), и к нему применяется то же правило,
+    что и к общему ряду: repeatability_indicator (медиана последних SEARCH_REP_WINDOW нормальных
+    дней, MAD x 1,4826, порог SEARCH_REP_K). Берутся дни со статусом low (ниже коридора)
+    и high (выше коридора); у страты в разгоне (мало истории) коридора ещё нет.
+
+    prev_n / kept_n - карточек в страте было / осталось, repeat_pct - доля оставшихся, %;
+    normal_pct, band_low, band_high, z - обычная повторяемость страты, её коридор и отклонение;
+    status - low или high. Внутри дня сначала low, затем high, от самого сильного отклонения."""
+    daily = daily_snapshots(snapshots)
+    if daily.empty:
+        return pd.DataFrame(columns=BREAKDOWN_COLUMNS)
+    by_run = _skus_by_run(daily)
+    gap = pd.Timedelta(hours=policies.SEARCH_GAP_HOURS)
+
+    series: dict[str, list[dict]] = {}
+    for run_at in sorted(by_run):
+        prev = by_run.get(run_at - gap)
+        if prev is None:
+            continue
+        cur = by_run[run_at]
+        for stratum in prev.keys() & cur.keys():
+            kept = len(prev[stratum] & cur[stratum])
+            series.setdefault(stratum, []).append({
+                "run_at": run_at, "prev_run": run_at - gap, "strata_n": 1,
+                "repeat_pct": kept / len(prev[stratum]) * 100, "enough_strata": True,
+                "prev_n": len(prev[stratum]), "kept_n": kept})
+
+    wanted = {pd.Timestamp(r) for r in run_ats}
+    rows = []
+    for stratum, items in series.items():
+        indicator = repeatability_indicator(pd.DataFrame(items))
+        for item, r in zip(items, indicator.itertuples()):
+            if r.status in (STATUS_LOW, STATUS_HIGH) and r.run_at in wanted:
+                rows.append({"run_at": r.run_at, "stratum_id": stratum,
+                             "prev_n": item["prev_n"], "kept_n": item["kept_n"],
+                             "repeat_pct": r.repeat_pct, "normal_pct": r.normal_pct,
+                             "band_low": r.band_low, "band_high": r.band_high, "z": r.z,
+                             "status": r.status})
+    out = pd.DataFrame(rows, columns=BREAKDOWN_COLUMNS)
+    if out.empty:
+        return out
+    order = out.assign(_not_low=out["status"] != STATUS_LOW, _abs_z=out["z"].abs())
+    order = order.sort_values(["run_at", "_not_low", "_abs_z", "stratum_id"],
+                              ascending=[True, True, False, True])
+    return out.loc[order.index].reset_index(drop=True)
 
 def repeatability_indicator(rep: pd.DataFrame) -> pd.DataFrame:
     """Для каждого дня: обычная повторяемость, коридор, z и статус.

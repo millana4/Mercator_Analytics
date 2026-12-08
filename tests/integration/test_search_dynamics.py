@@ -1,6 +1,6 @@
 # ---------- Анализ выдачи: расчёт сета, кеш погоды, запись и API ----------
 from datetime import date, datetime, time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pandas as pd
@@ -37,7 +37,10 @@ class FakeConnector:
         self.snapshots = snapshots
 
     def get_strata(self, set_id):
-        return pd.DataFrame({"stratum_id": [f"s{i}" for i in range(self.n_strata)]})
+        return pd.DataFrame({"stratum_id": [str(UUID(int=i)) for i in range(self.n_strata)],
+                             "query": [f"запрос {i}" for i in range(self.n_strata)],
+                             "item": [f"предмет {i}" for i in range(self.n_strata)],
+                             "subcategory": "Куртки"})
 
     def get_search_snapshots(self, set_id, date_from=None):
         return self.snapshots
@@ -51,7 +54,7 @@ def _snapshots(days: list[int], n_strata: int = 4) -> pd.DataFrame:
         for run_at in (pd.Timestamp(2026, 10, d, 18, 37), pd.Timestamp(2026, 10, d, 6, 37)):
             for i in range(n_strata):
                 for sku in (f"{i}-a", f"{i}-b", f"{i}-{d}"):
-                    rows.append({"run_at": run_at, "stratum_id": f"s{i}", "sku": sku})
+                    rows.append({"run_at": run_at, "stratum_id": str(UUID(int=i)), "sku": sku})
     return pd.DataFrame(rows)
 
 
@@ -78,6 +81,71 @@ def test_run_search_for_set_replaces_series(db_session):
     run_search_for_set(FakeConnector(4, _snapshots([21, 22])), db_session, set_row,
                        fetch=_fake_fetch([]))
     assert len(repo.list_search_points(db_session, **KIDS)) == 1
+
+
+def _snapshots_with_drop(n_strata: int = 4) -> pd.DataFrame:
+    """15-22.10: постоянные 4 карточки в каждой страте; 22.10 в страте i остаётся 4 - i
+    (страта 0 не меняется)."""
+    rows = []
+    for d in range(15, 23):
+        run_at = pd.Timestamp(2026, 10, d, 18, 37)
+        for i in range(n_strata):
+            kept = 4 if d < 22 else 4 - i
+            skus = [f"{i}-{k}" for k in range(kept)] + [f"{i}-new{k}" for k in range(4 - kept)]
+            for sku in skus:
+                rows.append({"run_at": run_at, "stratum_id": str(UUID(int=i)), "sku": sku})
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize("status", ["low", "normal"])
+def test_run_search_for_set_saves_strata_of_every_point(db_session, monkeypatch, status):
+    from app.analytics import search_service
+
+    # индикатор подменён: статус точки 22.10 разный (красная или обычная), 21.10 - разгон;
+    # страты выходят из коридора 22.10 независимо от статуса общей точки
+    ind = pd.DataFrame([
+        {"run_at": pd.Timestamp("2026-10-21 18:37"), "prev_run": pd.Timestamp("2026-10-20 18:37"),
+         "strata_n": 4, "repeat_pct": 100.0, "normal_pct": None, "band_low": None,
+         "band_high": None, "z": None, "status": "warmup"},
+        {"run_at": pd.Timestamp("2026-10-22 18:37"), "prev_run": pd.Timestamp("2026-10-21 18:37"),
+         "strata_n": 4, "repeat_pct": 50.0, "normal_pct": 100.0, "band_low": 90.0,
+         "band_high": 100.0, "z": -5.0, "status": status},
+    ])
+    monkeypatch.setattr(search_service, "repeatability_indicator", lambda rep: ind)
+    set_row = pd.Series({"set_id": str(uuid4()), **KIDS})
+
+    run_search_for_set(FakeConnector(4, _snapshots_with_drop()), db_session, set_row,
+                       fetch=_fake_fetch([]))
+
+    pts = repo.list_search_points(db_session, **KIDS)
+    strata = repo.list_point_strata(db_session, [p["id"] for p in pts])
+    assert pts[0]["id"] not in strata                       # 21.10 страты из коридора не выходили
+    got = strata[pts[1]["id"]]
+    # страта 0 не менялась - в списке нет; остальные - от самого сильного отклонения
+    assert [s["query"] for s in got] == ["запрос 3", "запрос 2", "запрос 1"]
+    top = got[0]
+    assert (top["prev_n"], top["kept_n"]) == (4, 1)
+    assert top["repeat_pct"] == pytest.approx(25.0)
+    assert top["normal_pct"] == pytest.approx(100.0)
+    assert (top["band_low"], top["band_high"]) == (pytest.approx(96.0), pytest.approx(104.0))
+    assert top["z"] == pytest.approx(-37.5)
+    assert top["status"] == "low"
+    assert (top["item"], top["subcategory"]) == ("предмет 3", "Куртки")
+
+
+def test_resave_replaces_strata(db_session):
+    from app.db.models import SearchPointStratum
+
+    set_id = str(uuid4())
+    points = pd.DataFrame([_point("2026-10-14 18:37", "low", 24.1)])
+    strata = pd.DataFrame([{"run_at": pd.Timestamp("2026-10-14 18:37"), "stratum_id": str(uuid4()),
+                            "prev_n": 4, "kept_n": 1, "repeat_pct": 25.0, "normal_pct": 100.0,
+                            "band_low": 96.0, "band_high": 104.0, "z": -37.5, "status": "low",
+                            "query": "куртка", "item": None, "subcategory": None}])
+    repo.save_search_points(db_session, points, set_id=set_id, strata=strata, **KIDS)
+    repo.save_search_points(db_session, points, set_id=set_id, strata=strata, **KIDS)
+
+    assert db_session.scalar(select(func.count()).select_from(SearchPointStratum)) == 1
 
 
 # ---------- Кеш погоды ----------
@@ -142,3 +210,42 @@ def test_api_points_alert_and_weather_for_every_day(client, db_session):
     assert body["weather"][1]["precip"] == pytest.approx(2.4)
     assert body["weather"][1]["cloud_mean"] == 90.0
     assert (body["weather"][1]["sky"], body["weather"][1]["precip_kind"]) == ("cloudy", "snow")
+    assert [p["strata"] for p in body["points"]] == [[], []]        # страты не записаны
+
+
+
+def test_api_points_carry_strata_of_any_status(client, db_session):
+    quiet, grey, red = "2026-10-12 18:37", "2026-10-13 18:37", "2026-10-14 18:37"
+    points = pd.DataFrame([
+        _point(quiet, "normal", 44.0, normal_pct=44.0),
+        _point(grey, "normal", 45.0, normal_pct=44.0),
+        _point(red, "low", 24.1, normal_pct=44.6, band_low=37.5, band_high=51.6, z=-5.8)])
+    strata = pd.DataFrame([
+        {"run_at": pd.Timestamp(grey), "stratum_id": str(uuid4()), "prev_n": 10, "kept_n": 10,
+         "repeat_pct": 100.0, "normal_pct": 60.0, "band_low": 54.0, "band_high": 66.0, "z": 13.0,
+         "status": "high", "query": "парка", "item": None, "subcategory": None},
+        {"run_at": pd.Timestamp(red), "stratum_id": str(uuid4()), "prev_n": 10, "kept_n": 6,
+         "repeat_pct": 60.0, "normal_pct": 90.0, "band_low": 84.0, "band_high": 96.0, "z": -10.0,
+         "status": "low", "query": "пуховик", "item": None, "subcategory": None},
+        {"run_at": pd.Timestamp(red), "stratum_id": str(uuid4()), "prev_n": 10, "kept_n": 2,
+         "repeat_pct": 20.0, "normal_pct": 80.0, "band_low": 74.0, "band_high": 86.0, "z": -20.0,
+         "status": "low", "query": "куртка зимняя женская", "item": "Куртка",
+         "subcategory": "Верхняя одежда"},
+        {"run_at": pd.Timestamp(red), "stratum_id": str(uuid4()), "prev_n": 5, "kept_n": 5,
+         "repeat_pct": 100.0, "normal_pct": 50.0, "band_low": 44.0, "band_high": 56.0, "z": 25.0,
+         "status": "high", "query": "плащ", "item": None, "subcategory": None}])
+    repo.save_search_points(db_session, points, set_id=str(uuid4()), strata=strata, **KIDS)
+
+    body = client.get("/api/v1/search-dynamics", params=KIDS).json()
+
+    no_exit, grey_point, red_point = body["points"]
+    assert no_exit["strata"] == []                          # из коридора никто не выходил
+    assert [(s["query"], s["status"]) for s in grey_point["strata"]] == [("парка", "high")]
+    assert grey_point["alert"] is False and red_point["alert"] is True
+    # красная точка: сначала вышедшие ниже коридора (по отклонению), затем выше
+    assert [(s["query"], s["status"]) for s in red_point["strata"]] == [
+        ("куртка зимняя женская", "low"), ("пуховик", "low"), ("плащ", "high")]
+    assert red_point["strata"][0] == {
+        "query": "куртка зимняя женская", "item": "Куртка", "subcategory": "Верхняя одежда",
+        "prev_n": 10, "kept_n": 2, "repeat_pct": 20.0, "normal_pct": 80.0, "band_low": 74.0,
+        "band_high": 86.0, "z": -20.0, "status": "low"}

@@ -6,11 +6,11 @@ from datetime import datetime
 from uuid import UUID
 
 import pandas as pd
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (AnalysisEvent, AnalysisRun, AnalysisEventParticipant,
-                           MarketCurvePoint, SearchPoint)
+                           MarketCurvePoint, SearchPoint, SearchPointStratum)
 
 logger = logging.getLogger(__name__)
 
@@ -109,12 +109,16 @@ def _f(value) -> float | None:
 
 # ---------- Анализ поисковой выдачи ----------
 def save_search_points(session: Session, points: pd.DataFrame, *, set_id: str,
-                       marketplace: str, category: str, geo: str) -> int:
-    """Ряд сета пересчитывается целиком: прежние точки сета удаляются, пишутся новые.
-    points - индикатор (search_dynamics.INDICATOR_COLUMNS) + погода + strata_total."""
+                       marketplace: str, category: str, geo: str,
+                       strata: pd.DataFrame | None = None) -> int:
+    """Ряд сета пересчитывается целиком: прежние точки сета (и их страты) удаляются, пишутся новые.
+    points - индикатор (search_dynamics.INDICATOR_COLUMNS) + погода + strata_total.
+    strata - страты, вышедшие за свой коридор: search_dynamics.BREAKDOWN_COLUMNS
+    + query, item, subcategory."""
     session.execute(delete(SearchPoint).where(SearchPoint.source_set_id == UUID(str(set_id))))
+    by_run: dict[pd.Timestamp, SearchPoint] = {}
     for p in points.itertuples():
-        session.add(SearchPoint(
+        by_run[pd.Timestamp(p.run_at)] = point = SearchPoint(
             source_set_id=UUID(str(set_id)), marketplace=marketplace, category=category, geo=geo,
             run_at=p.run_at, prev_run=p.prev_run,
             strata_n=int(p.strata_n), strata_total=int(p.strata_total),
@@ -122,9 +126,46 @@ def save_search_points(session: Session, points: pd.DataFrame, *, set_id: str,
             band_low=_f(p.band_low), band_high=_f(p.band_high), z=_f(p.z), status=p.status,
             temp_mean=_f(p.temp_mean), temp_now=_f(p.temp_now), temp_min=_f(p.temp_min),
             temp_max=_f(p.temp_max), precip=_f(p.precip),
-        ))
+        )
+        session.add(point)
     session.flush()
+    if strata is not None:
+        for s in strata.itertuples():
+            point = by_run.get(pd.Timestamp(s.run_at))
+            if point is None:
+                continue
+            session.add(SearchPointStratum(
+                point_id=point.id, stratum_id=UUID(str(s.stratum_id)), query=_text(s.query),
+                item=_text(s.item), subcategory=_text(s.subcategory), prev_n=int(s.prev_n),
+                kept_n=int(s.kept_n), repeat_pct=float(s.repeat_pct),
+                normal_pct=float(s.normal_pct), band_low=float(s.band_low),
+                band_high=float(s.band_high), z=float(s.z), status=str(s.status)))
+        session.flush()
     return len(points)
+
+
+def _text(value) -> str | None:
+    return None if value is None or pd.isna(value) else str(value)
+
+
+def list_point_strata(session: Session, point_ids: list[int]) -> dict[int, list[dict]]:
+    """Страты точек, вышедшие за свой коридор: {id точки: страты}. Сначала вышедшие ниже
+    коридора, затем выше; внутри - от самого сильного отклонения."""
+    if not point_ids:
+        return {}
+    rows = session.scalars(
+        select(SearchPointStratum).where(SearchPointStratum.point_id.in_(point_ids))
+        .order_by(SearchPointStratum.point_id,
+                  case((SearchPointStratum.status == "low", 0), else_=1),
+                  func.abs(SearchPointStratum.z).desc(), SearchPointStratum.query))
+    out: dict[int, list[dict]] = {}
+    for r in rows:
+        out.setdefault(r.point_id, []).append({
+            "query": r.query, "item": r.item, "subcategory": r.subcategory,
+            "prev_n": r.prev_n, "kept_n": r.kept_n, "repeat_pct": r.repeat_pct,
+            "normal_pct": r.normal_pct, "band_low": r.band_low, "band_high": r.band_high,
+            "z": r.z, "status": r.status})
+    return out
 
 
 def list_search_points(session: Session, *, category: str, geo: str,
@@ -146,7 +187,7 @@ def list_search_points(session: Session, *, category: str, geo: str,
             conditions.append(cond)
         q = q.where(or_(*conditions))
     rows = session.scalars(q.order_by(SearchPoint.run_at)).all()
-    return [{"run_at": r.run_at, "prev_run": r.prev_run, "strata_n": r.strata_n,
+    return [{"id": r.id, "run_at": r.run_at, "prev_run": r.prev_run, "strata_n": r.strata_n,
              "strata_total": r.strata_total, "repeat_pct": r.repeat_pct,
              "normal_pct": r.normal_pct, "band_low": r.band_low, "band_high": r.band_high,
              "z": r.z, "status": r.status, "temp_mean": r.temp_mean, "temp_now": r.temp_now,

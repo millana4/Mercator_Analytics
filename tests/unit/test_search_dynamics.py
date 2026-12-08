@@ -3,8 +3,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.analytics.algorithms.search_dynamics import (MAD_TO_SIGMA, repeatability_24h,
-                                           repeatability_indicator, weather_for_runs)
+from app.analytics.algorithms.search_dynamics import (BREAKDOWN_COLUMNS, MAD_TO_SIGMA,
+                                           repeatability_24h, repeatability_indicator,
+                                           stratum_breakdown, weather_for_runs)
 
 
 def _snap(run_at: str, strata: dict[str, list[str]]) -> list[dict]:
@@ -61,6 +62,130 @@ def test_no_daily_snapshots_empty():
     snaps = _df(_snap("2026-10-10 06:37", {"s1": ["a"]}), _snap("2026-10-11 06:37", {"s1": ["a"]}))
     assert repeatability_24h(snaps, strata_total=1).empty
 
+
+# ---------- Страты точки: вышли за свой коридор ----------
+def _day(d: int) -> str:
+    return f"2026-10-{d:02d} 18:37"
+
+
+def _days(first: int, last: int, strata_of_day) -> pd.DataFrame:
+    """Суточные снимки за дни first..last; strata_of_day(d) -> {страта: [sku]}."""
+    return _df(*[_snap(_day(d), strata_of_day(d)) for d in range(first, last + 1)])
+
+
+STABLE = ["a", "b", "c", "d"]
+
+
+def test_breakdown_lists_strata_below_own_corridor():
+    def strata(d):
+        return {
+            "s1": STABLE if d < 16 else ["a", "x", "y", "z"],      # 16.10: осталась 1 из 4
+            "s2": ["e", "f"] if d % 2 == 0 else ["e", "g"],         # всегда 50% - это её норма
+            "s3": ["p", "q", "r"],
+        }
+
+    b = stratum_breakdown(_days(10, 16, strata), [pd.Timestamp(_day(16))])
+
+    assert list(b.columns) == BREAKDOWN_COLUMNS
+    assert b["stratum_id"].tolist() == ["s1"]          # s2 всегда нестабильна - не отклонение
+    r = b.iloc[0]
+    assert (r["prev_n"], r["kept_n"]) == (4, 1)
+    assert r["repeat_pct"] == pytest.approx(25.0)
+    assert r["normal_pct"] == pytest.approx(100.0)
+    assert (r["band_low"], r["band_high"]) == (pytest.approx(96.0), pytest.approx(104.0))
+    assert r["z"] == pytest.approx(-37.5)
+    assert r["status"] == "low"
+
+
+def test_breakdown_sorted_by_deviation():
+    def strata(d):
+        return {"s1": STABLE if d < 16 else ["a", "b", "c", "x"],   # 75%
+                "s2": STABLE if d < 16 else ["a", "x", "y", "z"],   # 25%
+                "s3": STABLE}
+
+    b = stratum_breakdown(_days(10, 16, strata), [pd.Timestamp(_day(16))])
+
+    assert b["stratum_id"].tolist() == ["s2", "s1"]                 # сильнее всего - первая
+    assert b["z"].tolist() == pytest.approx([-37.5, -12.5])
+
+
+def test_breakdown_includes_strata_above_corridor_after_those_below():
+    def strata(d):
+        return {
+            "s1": STABLE if d < 16 else ["a", "b", "c", "x"],        # 75% при обычных 100: ниже
+            "s2": ["e", "f"] if d % 2 == 0 and d < 16 else ["e", "g"],   # 16.10: 100% при обычных 50
+            "s3": STABLE,                                            # не менялась
+            "s4": STABLE if d < 16 else ["a", "x", "y", "z"],        # 25%: ниже, сильнее всех
+        }
+
+    b = stratum_breakdown(_days(10, 16, strata), [pd.Timestamp(_day(16))])
+
+    assert b["stratum_id"].tolist() == ["s4", "s1", "s2"]            # сначала ниже, потом выше
+    assert b["status"].tolist() == ["low", "low", "high"]
+    assert b["z"].tolist() == pytest.approx([-37.5, -12.5, 25.0])
+
+
+def test_breakdown_empty_when_nobody_leaves_corridor():
+    b = stratum_breakdown(_days(10, 16, lambda d: {"s1": STABLE, "s2": ["e", "f"]}),
+                          [pd.Timestamp(_day(16))])
+
+    assert b.empty and list(b.columns) == BREAKDOWN_COLUMNS
+
+
+def test_breakdown_only_requested_days():
+    def strata(d):
+        return {"s1": STABLE if d < 16 else ["a", "x", "y", "z"]}
+
+    snaps = _days(10, 16, strata)
+
+    assert stratum_breakdown(snaps, [pd.Timestamp(_day(15))]).empty     # 15.10 без отклонения
+    assert stratum_breakdown(snaps, []).empty
+
+
+def test_breakdown_uses_the_same_warmup_as_the_total():
+    def strata(d):
+        return {"s1": STABLE if d < 16 else ["a", "x", "y", "z"]}
+
+    # пар снимков три (14, 15, 16.10): истории для нормы ещё мало - разгон, статуса low нет
+    assert stratum_breakdown(_days(13, 16, strata), [pd.Timestamp(_day(16))]).empty
+
+
+def test_breakdown_repeated_drop_does_not_widen_corridor():
+    def strata(d):
+        # провал 15 и 16.10: каждый день из четырёх карточек остаётся одна
+        return {"s1": {15: ["a", "x", "y", "z"], 16: ["a", "p", "q", "r"]}.get(d, STABLE)}
+
+    b = stratum_breakdown(_days(10, 16, strata), [pd.Timestamp(_day(15)), pd.Timestamp(_day(16))])
+
+    assert b["run_at"].tolist() == [pd.Timestamp(_day(15)), pd.Timestamp(_day(16))]
+    assert b["normal_pct"].tolist() == pytest.approx([100.0, 100.0])
+
+
+def test_breakdown_ignores_strata_missing_in_a_snapshot():
+    def strata(d):
+        out = {"s1": STABLE}
+        if d == 16:
+            out["new"] = ["n1", "n2"]          # появилась только 16.10 - не в сравнении
+        return out
+
+    assert stratum_breakdown(_days(10, 16, strata), [pd.Timestamp(_day(16))]).empty
+
+
+def test_breakdown_without_daily_snapshots_is_empty():
+    snaps = _df(_snap("2026-10-10 06:37", {"s1": ["a"]}))
+
+    b = stratum_breakdown(snaps, [pd.Timestamp(_day(16))])
+
+    assert b.empty and list(b.columns) == BREAKDOWN_COLUMNS
+
+
+def test_breakdown_with_string_dtype():
+    def strata(d):
+        return {"s1": STABLE if d < 16 else ["a", "x", "y", "z"]}
+
+    snaps = _days(10, 16, strata).astype({"stratum_id": "string", "sku": "string"})
+
+    assert stratum_breakdown(snaps, [pd.Timestamp(_day(16))])["stratum_id"].tolist() == ["s1"]
 
 # ---------- Индикатор ----------
 START = pd.Timestamp("2026-10-07 18:37")

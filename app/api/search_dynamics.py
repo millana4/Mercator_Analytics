@@ -30,6 +30,12 @@ def search_dynamics(category: str, geo: str, marketplace: str,
     «ниже обычного» (выдача изменилась сильнее обычного), band_low / band_high -
     коридор обычной повторяемости, %. ready - точек не меньше SEARCH_MIN_POINTS,
     иначе блок на дашборде не показывается.
+    У любой точки strata - поисковые запросы, у которых повторяемость в этот день вышла за их
+    собственный коридор (то же правило, что для общего ряда); если выхода не было - пусто.
+    Сначала вышедшие ниже коридора (status low), затем выше (high), от самого сильного
+    отклонения: query, item, subcategory, prev_n (карточек было), kept_n (осталось),
+    repeat_pct (%), normal_pct (обычная повторяемость запроса), band_low / band_high (его
+    коридор), z, status.
     weather - на каждые сутки от первой до последней точки, на момент суточного
     снимка: и там, где повторяемость не посчитана; sky и precip_kind - значок погоды.
 
@@ -38,6 +44,7 @@ def search_dynamics(category: str, geo: str, marketplace: str,
     rows = repo.list_search_points(session, category=category, geo=geo, marketplace=marketplace,
                                    windows=active_sets.search_windows(category, geo, marketplace))
     points = [p for p in rows if p["status"] != STATUS_FEW_STRATA and p["repeat_pct"] is not None]
+    point_strata = repo.list_point_strata(session, [p["id"] for p in points])
     return {
         "ready": len(points) >= policies.SEARCH_MIN_POINTS,
         "points": [{
@@ -46,6 +53,8 @@ def search_dynamics(category: str, geo: str, marketplace: str,
             "alert": p["status"] == STATUS_LOW,
             "band_low": p["band_low"], "band_high": p["band_high"],
             "strata_n": p["strata_n"], "strata_total": p["strata_total"],
+            # запросы, вышедшие за свой коридор в этот день; если таких нет - пусто
+            "strata": point_strata.get(p["id"], []),
         } for p in points],
         "weather": _daily_weather(session, geo, points),
     }

@@ -164,7 +164,33 @@ class SearchPoint(Base):
         UniqueConstraint("source_set_id", "run_at", name="uq_search_point_run"),
     )
 
+class SearchPointStratum(Base):
+    """Страта (поисковый запрос), у которой повторяемость в день точки выдачи вышла за её
+    собственный коридор (status: low - ниже, high - выше). Пишется вместе с точкой при
+    пересчёте ряда, у любой точки; если страты из коридора не выходили, строк нет. Название
+    страты копируется из сета, чтобы оно осталось после его вывода."""
+    __tablename__ = "search_point_stratum"
 
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    point_id: Mapped[int] = mapped_column(ForeignKey("search_point.id", ondelete="CASCADE"))
+    stratum_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True))
+    query: Mapped[str | None] = mapped_column(String(512))          # поисковый запрос страты
+    item: Mapped[str | None] = mapped_column(String(256))
+    subcategory: Mapped[str | None] = mapped_column(String(256))
+    prev_n: Mapped[int] = mapped_column(Integer)                    # карточек в выдаче накануне
+    kept_n: Mapped[int] = mapped_column(Integer)                    # из них осталось
+    repeat_pct: Mapped[float] = mapped_column(Float)                # повторяемость страты за день, %
+    normal_pct: Mapped[float] = mapped_column(Float)                # её обычная повторяемость, %
+    band_low: Mapped[float] = mapped_column(Float)                  # коридор страты
+    band_high: Mapped[float] = mapped_column(Float)
+    z: Mapped[float] = mapped_column(Float)                         # отклонение в разбросах
+    status: Mapped[str] = mapped_column(String(8))                  # low - ниже коридора, high - выше
+
+    __table_args__ = (
+        UniqueConstraint("point_id", "stratum_id", name="uq_search_point_stratum"),
+    )
+
+    
 class WeatherHourly(Base):
     """Почасовая погода по гео (Open-Meteo), местное время. Кеш для погоды снимков."""
     __tablename__ = "weather_hourly"
