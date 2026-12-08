@@ -11,6 +11,8 @@ from app.config import policies
 from app.prod_specs.analysis import FIELD_ORDER
 from app.prod_specs.store import save_analysis
 
+pytestmark = pytest.mark.usefixtures("signed_in")     # все маршруты закрыты токеном
+
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "prod_specs"
 URL = "/api/v1/prod_specs/strata"
 SAVED = ("marketplace", "category", "geo", "stratum_id", "stratum_label", "selection_hash",

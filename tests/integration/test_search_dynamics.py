@@ -12,6 +12,8 @@ from app.analytics.weather import load_weather
 from app.db import repository as repo
 from app.db.models import WeatherHourly
 
+pytestmark = pytest.mark.usefixtures("signed_in")     # все маршруты закрыты токеном
+
 KIDS = {"marketplace": "ozon", "category": "kids_clothing", "geo": "Санкт-Петербург"}
 
 

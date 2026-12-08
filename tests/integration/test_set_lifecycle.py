@@ -7,6 +7,10 @@ import pandas as pd
 from app.analytics import active_sets
 from app.config.settings import get_settings
 from app.db import repository as repo
+from sqlalchemy import select
+
+from app.niches.models import Niche, NicheStatus, UserNiche
+from app.users.models import User
 
 KIDS = {"marketplace": "ozon", "category": "kids_clothing", "geo": "Санкт-Петербург"}
 KEY = "test-service-key"
@@ -43,27 +47,37 @@ def test_latest_run_and_levels_filtered_by_set(db_session):
                            algorithm="EWMA", set_ids=[], **KIDS) is None
 
 
-def test_api_snapshot_shows_active_set(client, db_session, monkeypatch):
+def test_api_snapshot_shows_active_set(client, db_session, monkeypatch, login_headers):
     old, new = str(uuid4()), str(uuid4())
     _save(db_session, _result(old, n_cards=180))
     _save(db_session, _result(new, n_cards=60))
     params = {**KIDS, "level_key": "kids_clothing", "algorithm": "EWMA"}
 
     monkeypatch.setattr(active_sets, "active_set_ids", lambda *a: [old])
-    assert client.get("/api/v1/snapshot", params=params).json()["meta"]["n_cards"] == 180
+    assert client.get("/api/v1/snapshot", params=params,
+                      headers=login_headers).json()["meta"]["n_cards"] == 180
     monkeypatch.setattr(active_sets, "active_set_ids", lambda *a: [new])      # переключение
-    assert client.get("/api/v1/snapshot", params=params).json()["meta"]["n_cards"] == 60
+    assert client.get("/api/v1/snapshot", params=params,
+                      headers=login_headers).json()["meta"]["n_cards"] == 60
 
 
-def test_api_niche_level_not_filtered_by_set(client, db_session, monkeypatch):
-    niche_id = str(uuid4())
+def test_api_niche_level_not_filtered_by_set(client, db_session, monkeypatch, login_headers):
+    user = db_session.scalar(select(User).where(User.username == "user"))
+    niche = Niche(owner_id=user.id, category=KIDS["category"], marketplace=KIDS["marketplace"],
+                  geo=KIDS["geo"], description="тест",
+                  reference_url="https://www.ozon.ru/product/x-1/", status=NicheStatus.SUBMITTED)
+    db_session.add(niche)
+    db_session.flush()
+    db_session.add(UserNiche(user_id=user.id, niche_id=niche.id))
+    db_session.flush()
+    niche_id = str(niche.id)
     _save(db_session, _result(niche_id, level="niche", level_key=niche_id))
 
     def no_lookup(*a):
         raise AssertionError("у ниш фильтра по сету нет")
     monkeypatch.setattr(active_sets, "active_set_ids", no_lookup)
     r = client.get("/api/v1/snapshot", params={**KIDS, "level": "niche", "level_key": niche_id,
-                                               "algorithm": "EWMA"})
+                                               "algorithm": "EWMA"}, headers=login_headers)
     assert r.status_code == 200
 
 

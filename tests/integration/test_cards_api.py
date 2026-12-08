@@ -1,7 +1,10 @@
 # ---------- GET /cards/{sku}/measurements ----------
 import pandas as pd
+import pytest
 
 from tests.integration.conftest import DATA_DIR
+
+pytestmark = pytest.mark.usefixtures("signed_in")     # все маршруты закрыты токеном
 
 
 def _any_real_sku() -> int:

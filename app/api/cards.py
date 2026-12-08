@@ -2,11 +2,12 @@
 from datetime import datetime, timedelta
 
 import pandas as pd
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
+from app.api.auth import get_current_user
 from app.connectors.factory import get_connector
 
-router = APIRouter(prefix="/api/v1", tags=["cards"])
+router = APIRouter(prefix="/api/v1", tags=["cards"], dependencies=[Depends(get_current_user)])
 
 
 @router.get("/cards/{sku}/measurements")

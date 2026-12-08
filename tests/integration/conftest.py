@@ -107,3 +107,36 @@ def client(app_with_client, db_session):
     app.dependency_overrides[get_session] = lambda: db_session
     yield raw_client
     app.dependency_overrides.pop(get_session, None)
+
+
+
+
+@pytest.fixture
+def login_headers(client):
+    """Заголовок входа сид-пользователя (у него корпоративный тариф)."""
+    token = client.post("/api/v1/auth/login",
+                        json={"username": "user", "password": "1234"}).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def signed_in(client, login_headers):
+    """Клиент, который отправляет токен сид-пользователя во всех запросах теста."""
+    client.headers.update(login_headers)
+    yield client
+    client.headers.pop("Authorization", None)
+
+
+@pytest.fixture
+def make_user(db_session):
+    """Фабрика пользователей с нужным тарифом: возвращает (пользователь, заголовок входа)."""
+    from uuid import uuid4
+    from app.users.models import User
+    from app.users.security import create_access_token
+
+    def make(tariff: str, **fields):
+        user = User(username=f"t-{uuid4().hex[:8]}", password_hash="x", tariff=tariff, **fields)
+        db_session.add(user)
+        db_session.flush()
+        return user, {"Authorization": f"Bearer {create_access_token(user.username)}"}
+    return make

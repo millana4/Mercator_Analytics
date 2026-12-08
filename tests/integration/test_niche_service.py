@@ -20,8 +20,9 @@ REF_URL = "https://www.ozon.ru/product/platye-dlya-devochki-123456789/"
 
 
 # ---------- 1. Данные теста ----------
-def _user(session, *, is_internal=True, subscriptions=(KIDS,)) -> User:
-    user = User(username=f"test-{uuid4().hex[:8]}", password_hash="x", is_internal=is_internal)
+def _user(session, *, niche_limit=None, subscriptions=(KIDS,)) -> User:
+    user = User(username=f"test-{uuid4().hex[:8]}", password_hash="x",
+                tariff="corporate", niche_limit=niche_limit)
     session.add(user)
     session.flush()
     for category, marketplace, geo in subscriptions:
@@ -105,9 +106,9 @@ def test_create_requires_reference_url(db_session, core_client):
     assert core_client.created == []
 
 
-def test_limit_internal_user(db_session, core_client, monkeypatch):
-    monkeypatch.setattr(policies, "FREE_NICHES_INTERNAL", 2)
-    user = _user(db_session, is_internal=True)
+def test_default_limit_comes_from_policies(db_session, core_client, monkeypatch):
+    monkeypatch.setattr(policies, "NICHES_DEFAULT_LIMIT", 2)
+    user = _user(db_session)
     for _ in range(2):
         niche = service.create(db_session, user, *KIDS, "платье", REF_URL)
         assert niche.status == NicheStatus.SUBMITTED
@@ -115,13 +116,13 @@ def test_limit_internal_user(db_session, core_client, monkeypatch):
         service.create(db_session, user, *KIDS, "ещё одно платье", REF_URL)
     assert e.value.status_code == 403
     assert "2 из 2" in e.value.message
-    assert service.limits(db_session, user) == {"used": 2, "limit": 2, "is_internal": True}
+    assert service.limits(db_session, user) == {"used": 2, "limit": 2, "tariff": "corporate"}
     assert len(core_client.created) == 2
 
 
-def test_limit_external_user(db_session, core_client, monkeypatch):
-    monkeypatch.setattr(policies, "FREE_NICHES_EXTERNAL", 1)
-    user = _user(db_session, is_internal=False)
+def test_personal_limit_overrides_default(db_session, core_client, monkeypatch):
+    monkeypatch.setattr(policies, "NICHES_DEFAULT_LIMIT", 3)
+    user = _user(db_session, niche_limit=1)
     service.create(db_session, user, *KIDS, "платье", REF_URL)
     with pytest.raises(NicheError) as e:
         service.create(db_session, user, *KIDS, "второе платье", REF_URL)
@@ -130,8 +131,8 @@ def test_limit_external_user(db_session, core_client, monkeypatch):
 
 
 def test_delete_frees_slot(db_session, core_client, monkeypatch):
-    monkeypatch.setattr(policies, "FREE_NICHES_EXTERNAL", 1)
-    user = _user(db_session, is_internal=False)
+    monkeypatch.setattr(policies, "NICHES_DEFAULT_LIMIT", 1)
+    user = _user(db_session)
     niche = service.create(db_session, user, *KIDS, "платье", REF_URL)
     service.delete(db_session, user, niche.id)
     assert core_client.deleted == [niche.id]
@@ -310,3 +311,15 @@ def test_dashboard_respects_visibility(db_session, monkeypatch):
     _run(db_session, niche)
     assert niche.id in _dashboard_ids(db_session, owner)
     assert niche.id not in _dashboard_ids(db_session, other)
+
+
+def test_create_requires_my_assortment(db_session, core_client):
+    user = _user(db_session)
+    user.tariff = "saas"
+    db_session.commit()
+
+    with pytest.raises(NicheError) as e:
+        service.create(db_session, user, *KIDS, "платье", REF_URL)
+
+    assert e.value.status_code == 403
+    assert core_client.created == []

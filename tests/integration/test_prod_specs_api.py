@@ -6,6 +6,9 @@ import pytest
 from app.analytics import active_sets
 from app.config import policies
 from app.prod_specs.store import save_analysis
+from app.users.models import FreeSubcategory
+
+pytestmark = pytest.mark.usefixtures("signed_in")     # все маршруты закрыты токеном
 
 GEO = "Санкт-Петербург"
 COMBO = {"category": "kids_clothing", "geo": GEO, "marketplace": "ozon"}
@@ -142,3 +145,19 @@ def test_detail_hidden_for_disabled_category(client, db_session, monkeypatch):
     monkeypatch.setattr(policies, "PROD_SPECS_CATEGORIES", ("clothing",))
 
     assert client.get(f"{URL}/{stratum}").status_code == 404
+
+
+def test_free_user_gets_only_chosen_subcategories(client, db_session, make_user):
+    set_id = str(uuid4())
+    chosen = put(db_session, "Блузы и рубашки, девочки: Рубашка", set_id)
+    other = put(db_session, "Футболки, мальчики: Футболка", set_id)
+    db_session.add(FreeSubcategory(category="kids_clothing",
+                                   subcategory="Блузы и рубашки, девочки"))
+    db_session.flush()
+    _, headers = make_user("free")
+
+    body = client.get(URL, params=COMBO, headers=headers).json()
+
+    assert [s["stratum_id"] for s in body["strata"]] == [chosen]
+    assert client.get(f"{URL}/{chosen}", headers=headers).status_code == 200
+    assert client.get(f"{URL}/{other}", headers=headers).status_code == 403

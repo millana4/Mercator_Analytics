@@ -16,6 +16,7 @@ from app.niches.validation import ReferenceUrlError, validate_reference_url
 from app.users.models import User, UserSubscription
 from app.db.session import SessionLocal
 from app.db import repository as repo
+from app.access import tariffs
 
 log = logging.getLogger(__name__)
 
@@ -30,8 +31,9 @@ class NicheError(Exception):
 
 
 # ---------- 1. Лимит ----------
-def free_limit(user: User) -> int:
-    return policies.FREE_NICHES_INTERNAL if user.is_internal else policies.FREE_NICHES_EXTERNAL
+def niche_limit(user: User) -> int:
+    """Лимит ниш пользователя: заданный администратором, иначе общий по умолчанию."""
+    return user.niche_limit if user.niche_limit is not None else policies.NICHES_DEFAULT_LIMIT
 
 
 def active_owned_count(session: Session, user_id: UUID) -> int:
@@ -43,8 +45,8 @@ def active_owned_count(session: Session, user_id: UUID) -> int:
 
 def limits(session: Session, user: User) -> dict:
     return {"used": active_owned_count(session, user.id),
-            "limit": free_limit(user),
-            "is_internal": user.is_internal}
+            "limit": niche_limit(user),
+            "tariff": user.tariff}
 
 
 # ---------- 2. Видимость ----------
@@ -84,6 +86,8 @@ def create(session: Session, user: User, category: str, marketplace: str, geo: s
            description: str | None, reference_url: str | None) -> Niche:
     """Проверить и сохранить нишу, отправить в ядро. Если ядро недоступно,
     ниша остаётся pending и досылается планировщиком."""
+    if not tariffs.has_feature(user.tariff, tariffs.MY_ASSORTMENT):
+        raise NicheError(403, "«Мой ассортимент» недоступен на вашем тарифе")
     description = (description or "").strip() or None
     reference_url = (reference_url or "").strip() or None
     # аналоги подбираются только по карточке-референсу; описание — по желанию
@@ -108,10 +112,10 @@ def create(session: Session, user: User, category: str, marketplace: str, geo: s
     # не обойдут его. Блокировка снимается на commit.
     session.execute(select(User.id).where(User.id == user.id).with_for_update())
     used = active_owned_count(session, user.id)
-    limit = free_limit(user)
+    limit = niche_limit(user)
     if used >= limit:
         session.rollback()
-        raise NicheError(403, f"Лимит бесплатных ниш исчерпан: {used} из {limit}. "
+        raise NicheError(403, f"Лимит ниш исчерпан: {used} из {limit}. "
                               f"Чтобы добавить новую, удалите одну из своих ниш.")
 
     niche = Niche(owner_id=user.id, category=category, marketplace=marketplace, geo=geo,

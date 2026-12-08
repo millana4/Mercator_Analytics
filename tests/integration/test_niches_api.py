@@ -31,8 +31,7 @@ class FakeCoreClient:
 def _policies(monkeypatch):
     """Настройки из кода фиксируем, чтобы тесты не зависели от policies.py."""
     monkeypatch.setattr(policies, "NICHE_VISIBILITY", "all")
-    monkeypatch.setattr(policies, "FREE_NICHES_INTERNAL", 2)
-    monkeypatch.setattr(policies, "FREE_NICHES_EXTERNAL", 2)
+    monkeypatch.setattr(policies, "NICHES_DEFAULT_LIMIT", 2)
 
 
 @pytest.fixture
@@ -170,16 +169,17 @@ def test_dashboard_and_snapshot(client, auth_headers, core_client, db_session):
     assert dash.json() == [{**expected, "ready": True}]
 
     params = {**KIDS, "level": "niche", "level_key": niche_id, "algorithm": "EWMA"}
-    snap = client.get("/api/v1/snapshot", params=params)
+    snap = client.get("/api/v1/snapshot", params=params, headers=auth_headers)
     assert snap.status_code == 200
     assert snap.json()["meta"]["level"] == "niche"
     assert snap.json()["meta"]["n_cards"] == 30
 
-    chart = client.get("/api/v1/chart.png", params=params)
+    chart = client.get("/api/v1/chart.png", params=params, headers=auth_headers)
     assert chart.status_code == 200
     assert chart.headers["content-type"] == "image/png"
 
-    assert client.get("/api/v1/levels", params={**KIDS, "level": "niche"}).status_code == 422
+    assert client.get("/api/v1/levels", params={**KIDS, "level": "niche"},
+                      headers=auth_headers).status_code == 422
 
 
 def test_analogs(client, auth_headers, core_client, monkeypatch):
@@ -221,3 +221,14 @@ def test_analogs(client, auth_headers, core_client, monkeypatch):
 
     assert client.get(f"/api/v1/niches/{uuid4()}/analogs",
                       headers=auth_headers).status_code == 404
+
+
+@pytest.mark.parametrize("tariff", ["free", "saas"])
+def test_niches_are_closed_without_my_assortment(client, make_user, tariff):
+    _, headers = make_user(tariff)
+
+    assert client.get("/api/v1/niches", params=KIDS, headers=headers).status_code == 403
+    assert client.get("/api/v1/niches/limits", headers=headers).status_code == 403
+    assert client.get("/api/v1/niches/dashboard", params=KIDS, headers=headers).status_code == 403
+    assert _create(client, headers, description="платье",
+                   reference_url=REF_URL).status_code == 403

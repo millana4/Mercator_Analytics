@@ -12,8 +12,10 @@ from app.analytics.weather import read_weather
 from app.config import policies
 from app.db import repository as repo
 from app.db.session import get_session
+from app.api.auth import get_current_user
 
-router = APIRouter(prefix="/api/v1", tags=["search-dynamics"])
+router = APIRouter(prefix="/api/v1", tags=["search-dynamics"],
+                   dependencies=[Depends(get_current_user)])
 
 WEATHER_NUMBERS = ("temp_mean", "temp_now", "temp_min", "temp_max", "precip", "cloud_mean")
 WEATHER_CODES = ("sky", "precip_kind")   # значок погоды: clear|partly|cloudy, none|rain|snow|mixed

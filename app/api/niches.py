@@ -7,13 +7,15 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.auth import get_current_user
+from app.api.guards import require_my_assortment
 from app.db.session import get_session
 from app.niches import service
 from app.niches.models import Niche
 from app.niches.service import NicheError
 from app.users.models import User
 
-router = APIRouter(prefix="/api/v1/niches", tags=["niches"])
+router = APIRouter(prefix="/api/v1/niches", tags=["niches"],
+                   dependencies=[Depends(require_my_assortment)])
 
 
 class NicheIn(BaseModel):
@@ -51,7 +53,7 @@ class AnalogOut(BaseModel):
 class LimitsOut(BaseModel):
     used: int
     limit: int
-    is_internal: bool
+    tariff: str
 
 
 class DashboardNicheOut(BaseModel):

@@ -5,6 +5,7 @@ import bcrypt
 from sqlalchemy import select
 
 from app.db.session import SessionLocal
+from app.access.tariffs import CORPORATE
 from app.users.models import User
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,6 @@ def seed_test_user() -> None:
         password_hash = bcrypt.hashpw(
             TEST_PASSWORD.encode("utf-8"), bcrypt.gensalt()
         ).decode("utf-8")
-        session.add(User(username=TEST_USERNAME, password_hash=password_hash))
+        session.add(User(username=TEST_USERNAME, password_hash=password_hash, tariff=CORPORATE))
         session.commit()
         logger.info("Создан тестовый пользователь %s", TEST_USERNAME)

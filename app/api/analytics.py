@@ -4,14 +4,20 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
+from app.access import subcategories, tariffs
 from app.analytics import active_sets
 from app.analytics.algorithms.common import format_events, log_to_pct
+from app.api.auth import get_current_user
+from app.api.guards import check_level_access
 from app.db import repository as repo
 from app.db.session import get_session
 from app.niches.models import Niche
+from app.users.models import User
 from app.viz.charts import render_chart
 
-router = APIRouter(prefix="/api/v1", tags=["analytics"])
+# Все маршруты аналитики - только для вошедших пользователей (JWT)
+router = APIRouter(prefix="/api/v1", tags=["analytics"],
+                   dependencies=[Depends(get_current_user)])
 
 
 def _shown_sets(category: str, geo: str, marketplace: str, level: str) -> list[str] | None:
@@ -21,6 +27,18 @@ def _shown_sets(category: str, geo: str, marketplace: str, level: str) -> list[s
     if level == "niche":
         return None
     return active_sets.active_set_ids(category, geo, marketplace)
+
+
+def _only_available(session: Session, user: User, category: str, level: str,
+                    rows: list[dict]) -> list[dict]:
+    """Бесплатному тарифу - только выбранные подкатегории; уровень item - только платным."""
+    if level == "subcategory":
+        names = subcategories.visible_names(session, user, category)
+        if names is not None:
+            return [r for r in rows if subcategories.display_name(r["level_key"]) in names]
+    elif level == "item" and not tariffs.has_feature(user.tariff, tariffs.ALL_SUBCATEGORIES):
+        return []
+    return rows
 
 
 @router.get("/catalog")
@@ -34,11 +52,13 @@ def catalog(session: Session = Depends(get_session)) -> list[dict]:
 @router.get("/levels")
 def levels(category: str, geo: str, marketplace: str,
            level: str = Query("category", pattern="^(category|subcategory|item)$"),
+           user: User = Depends(get_current_user),
            session: Session = Depends(get_session)) -> list[dict]:
     """Какие снепшоты этого уровня посчитаны и где данных не хватило."""
-    return repo.list_levels(session, category=category, geo=geo,
+    rows = repo.list_levels(session, category=category, geo=geo,
                             marketplace=marketplace, level=level,
                             set_ids=_shown_sets(category, geo, marketplace, level))
+    return _only_available(session, user, category, level, rows)
 
 
 # level=niche: level_key - id ниши (из /api/v1/niches/dashboard)
@@ -46,12 +66,14 @@ def levels(category: str, geo: str, marketplace: str,
 def snapshot(category: str, geo: str, marketplace: str, level_key: str,
              algorithm: str = Query(..., pattern="^(EWMA|MACD)$"),
              level: str = Query("category", pattern="^(category|subcategory|item|niche)$"),
+             user: User = Depends(get_current_user),
              session: Session = Depends(get_session)) -> dict:
     """Снепшот целиком: метаданные, события и кривая рынка.
 
     Величина и скорость отдаются и в лог-единицах (для расчётов),
     и в процентах (для отображения) - чтобы фронт не занимался пересчётом.
     """
+    check_level_access(session, user, category, level, level_key)
     run = repo.latest_run(session, category=category, geo=geo, marketplace=marketplace,
                           level=level, level_key=level_key, algorithm=algorithm,
                           set_ids=_shown_sets(category, geo, marketplace, level))
@@ -101,8 +123,10 @@ def snapshot(category: str, geo: str, marketplace: str, level_key: str,
 def chart(category: str, geo: str, marketplace: str, level_key: str,
           algorithm: str = Query(..., pattern="^(EWMA|MACD)$"),
           level: str = Query("category", pattern="^(category|subcategory|item|niche)$"),
+          user: User = Depends(get_current_user),
           session: Session = Depends(get_session)) -> Response:
     """PNG для отчёта и отладки. Основной формат для фронта - /snapshot."""
+    check_level_access(session, user, category, level, level_key)
     run = repo.latest_run(session, category=category, geo=geo, marketplace=marketplace,
                           level=level, level_key=level_key, algorithm=algorithm,
                           set_ids=_shown_sets(category, geo, marketplace, level))
