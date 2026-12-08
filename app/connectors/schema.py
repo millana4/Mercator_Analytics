@@ -114,6 +114,32 @@ NICHES: dict[str, str] = {
     "plan_count": "Int64",
 }
 
+# Группа по запросу: group_id = query_group.external_id ядра = query_group.id аналитики.
+# status - статус обработки в ядре; cycle_finished_at - когда ядро закончило набор карточек
+# (подбор или недельный донабор), по этой отметке аналитика пересчитывает цены группы;
+# cycle_started_at - начало недельного раунда: замеры раньше него для цен группы устарели.
+QUERY_GROUPS: dict[str, str] = {
+    "group_id": "string",
+    "marketplace": "string",
+    "category": "string",
+    "geo": "string",
+    "status": "string",
+    "error": "string",
+    "cycle_started_at": "datetime64[ns]",  # начало последнего недельного раунда замера
+    "cycle_finished_at": "datetime64[ns]",
+}
+
+# Состав группы по запросу (query_group_card ядра): state - live | gone.
+QUERY_GROUP_CARDS: dict[str, str] = {
+    "group_id": "string",
+    "card_id": "string",
+    "sku": "Int64",
+    "name": "string",
+    "url": "string",
+    "state": "string",
+    "added_at": "datetime64[ns]",
+}
+
 # Состав ниши: колонки карточки как в CARDS + принадлежность и близость.
 # stratum_id пуст у карточек, созданных для ниши.
 NICHE_CARDS: dict[str, str] = {

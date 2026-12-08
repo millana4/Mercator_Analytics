@@ -10,6 +10,8 @@ from app.config.policies import (NICHE_RESEND_INTERVAL_SECONDS, analytics_run_ti
                                  cron_expression)
 from app.config import policies
 from app.niches.service import resend_to_core
+from app.query_groups.prices import recalc_due as recalc_group_prices
+from app.query_groups.service import resend_to_core as resend_groups_to_core
 from app.prod_specs.runner import run_prod_specs
 
 logger = logging.getLogger(__name__)
@@ -33,8 +35,20 @@ def start_scheduler() -> BackgroundScheduler:
     scheduler.add_job(
         resend_to_core, IntervalTrigger(seconds=NICHE_RESEND_INTERVAL_SECONDS),
         id="niche_resend", replace_existing=True,
-        max_instances=1,           # досылка не накладывается сама на себя
-        coalesce=True,             # пропущенные запуски схлопываются в один
+        max_instances=1,  # досылка не накладывается сама на себя
+        coalesce=True,  # пропущенные запуски схлопываются в один
+    )
+    scheduler.add_job(
+        resend_groups_to_core, IntervalTrigger(seconds=NICHE_RESEND_INTERVAL_SECONDS),
+        id="query_group_resend", replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        recalc_group_prices, IntervalTrigger(seconds=policies.QUERY_GROUP_PRICES_INTERVAL_SECONDS),
+        id="query_group_prices", replace_existing=True,
+        max_instances=1,  # пересчёт ждёт ClickHouse и не накладывается сам на себя
+        coalesce=True,
     )
     hour, minute = policies.PROD_SPECS_RUN_TIME
     scheduler.add_job(
@@ -49,7 +63,7 @@ def start_scheduler() -> BackgroundScheduler:
     scheduler.start()
 
     times = ", ".join(t.strftime("%H:%M") for t in analytics_run_times())
-    logger.info("Планировщик запущен, расчёт в %s, досылка ниш раз в %s с",
+    logger.info("Планировщик запущен, расчёт в %s, досылка ниш и групп раз в %s с",
                 times, NICHE_RESEND_INTERVAL_SECONDS)
     _scheduler = scheduler
     return scheduler

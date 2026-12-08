@@ -68,6 +68,30 @@ class CoreClient:
             return
         raise CoreUnavailable(f"HTTP {response.status_code}: {response.text[:300]}")
 
+    def create_query_group(self, group: Any) -> None:
+        """Отправить группу по запросу. group - объект с полями модели QueryGroup.
+        Ядро принимает повтор того же external_id как успех."""
+        body = {
+            "external_id": str(group.id),
+            "marketplace": group.marketplace,
+            "category": group.category,
+            "geo": group.geo,
+            "search_query": group.search_query,
+        }
+        response = self._request("POST", "/api/v1/query_groups", json=body)
+        if response.status_code in (200, 201, 202):
+            return
+        if response.status_code == 400:
+            raise CoreRejected(self._error_text(response))
+        raise CoreUnavailable(f"HTTP {response.status_code}: {response.text[:300]}")
+
+    def delete_query_group(self, external_id: UUID) -> None:
+        """Удалить группу в ядре. 404 - в ядре её уже нет, это тоже успех."""
+        response = self._request("DELETE", f"/api/v1/query_groups/{external_id}")
+        if response.status_code in (200, 204, 404):
+            return
+        raise CoreUnavailable(f"HTTP {response.status_code}: {response.text[:300]}")
+
     def label_cards(self, marketplace: str, skus: list[str]) -> dict:
         """Поставить карточки в очередь разметки признаков в ядре (шаг 1 рекомендаций).
         Пустые sku и повторы убираются, список делится на пачки по LABEL_BATCH.

@@ -60,6 +60,24 @@ JOIN category c ON c.id = n.category_id
 JOIN geo g ON g.id = n.geo_id
 """
 
+SQL_QUERY_GROUPS = """
+SELECT g.external_id AS group_id, m.title AS marketplace, c.title AS category,
+       ge.title AS geo, g.status, g.error, g.cycle_started_at, g.cycle_finished_at
+FROM query_group g
+JOIN marketplace m ON m.id = g.marketplace_id
+JOIN category c ON c.id = g.category_id
+JOIN geo ge ON ge.id = g.geo_id
+"""
+
+SQL_QUERY_GROUP_CARDS = """
+SELECT g.external_id AS group_id, c.id AS card_id, c.sku, c.name, c.url,
+       qc.state, qc.added_at
+FROM query_group g
+JOIN query_group_card qc ON qc.group_id = g.id
+JOIN card c ON c.id = qc.card_id
+WHERE g.external_id = :group_id
+"""
+
 # stratum_id - страта открытого членства карточки (V19); у карточек вне страт - NULL;
 # в канон id идут строкой, приведение в SQL делает это явно.
 # Кандидат - по card_id: у подставленного размера sku кандидата остаётся от исходной
@@ -128,6 +146,13 @@ class RealConnector:
     def get_niche_cards(self, niche_id: str) -> pd.DataFrame:
         return schema.conform(self._query(SQL_NICHE_CARDS, niche_id=niche_id),
                               schema.NICHE_CARDS)
+
+    def get_query_groups(self) -> pd.DataFrame:
+        return schema.conform(self._query(SQL_QUERY_GROUPS), schema.QUERY_GROUPS)
+
+    def get_query_group_cards(self, group_id: str) -> pd.DataFrame:
+        return schema.conform(self._query(SQL_QUERY_GROUP_CARDS, group_id=group_id),
+                              schema.QUERY_GROUP_CARDS)
 
     def get_prod_specs_candidates(self, set_id: str) -> pd.DataFrame:
         return schema.conform(self._query(SQL_PROD_SPECS_CANDIDATES, set_id=set_id),

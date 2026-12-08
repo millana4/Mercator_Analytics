@@ -53,3 +53,13 @@ class DataConnector(Protocol):
     def get_niche_cards(self, niche_id: str) -> pd.DataFrame:
         """Текущий состав ниши (niche_card) с близостью к референсу."""
         ...
+
+    def get_query_groups(self) -> pd.DataFrame:
+        """Группы по запросам ядра во всех статусах (схема QUERY_GROUPS).
+        group_id = external_id ядра = id группы аналитики; таблицы в источнике нет - пусто."""
+        ...
+
+    def get_query_group_cards(self, group_id: str) -> pd.DataFrame:
+        """Состав группы (query_group_card) вместе с живыми и пропавшими карточками
+        (схема QUERY_GROUP_CARDS); группы или таблицы в источнике нет - пусто."""
+        ...

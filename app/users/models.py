@@ -27,6 +27,9 @@ class User(Base):
     # Лимит ниш (функция корпоративного тарифа). NULL - значение по умолчанию из policies;
     # меняет только администратор вручную.
     niche_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Лимит групп по запросам (функция корпоративного тарифа). NULL - значение по умолчанию
+    # из policies; меняет только администратор вручную.
+    query_group_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 

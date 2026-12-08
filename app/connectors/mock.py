@@ -268,6 +268,32 @@ class MockConnector:
             n[ref] = n[f"{ref}_id"].map(titles)
         return schema.conform(n.rename(columns={"external_id": "niche_id"}), schema.NICHES)
 
+    def get_query_groups(self) -> pd.DataFrame:
+        if not has_copy_block(self._dump, "query_group"):
+            return schema.empty(schema.QUERY_GROUPS)       # дамп снят до V24 ядра
+        g = parse_copy_block(self._dump, "query_group").copy()
+        for ref in ("marketplace", "geo", "category"):
+            titles = self._raw[ref].set_index("id")["title"]
+            g[ref] = g[f"{ref}_id"].map(titles)
+        return schema.conform(g.rename(columns={"external_id": "group_id"}), schema.QUERY_GROUPS)
+
+    def get_query_group_cards(self, group_id: str) -> pd.DataFrame:
+        if not (has_copy_block(self._dump, "query_group")
+                and has_copy_block(self._dump, "query_group_card")):
+            return schema.empty(schema.QUERY_GROUP_CARDS)  # дамп снят до V24 ядра
+        groups = parse_copy_block(self._dump, "query_group")
+        core_ids = groups.loc[groups["external_id"] == group_id, "id"]
+        if core_ids.empty:
+            return schema.empty(schema.QUERY_GROUP_CARDS)
+        members = parse_copy_block(self._dump, "query_group_card")
+        members = members.loc[members["group_id"] == core_ids.iloc[0],
+                              ["card_id", "state", "added_at"]]
+        cards = self._raw["card"].rename(columns={"id": "card_id"})[
+            ["card_id", "sku", "name", "url"]]
+        c = members.merge(cards, on="card_id", how="inner")
+        c["group_id"] = group_id
+        return schema.conform(c, schema.QUERY_GROUP_CARDS)
+
     def get_niche_cards(self, niche_id: str) -> pd.DataFrame:
         raw = self._raw_niches
         if raw is None:

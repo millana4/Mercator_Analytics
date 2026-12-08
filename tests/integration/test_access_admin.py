@@ -54,7 +54,10 @@ def test_list_users_shows_tariff_and_limits(client, make_user):
     rows = {r["username"]: r for r in client.get(USERS, headers=admin).json()}
 
     assert rows[own.username] == {"username": own.username, "tariff": "saas", "niche_limit": 7,
-                                  "niche_limit_effective": 7, "niches_used": 0, "is_admin": False}
+                                  "niche_limit_effective": 7, "niches_used": 0,
+                                  "query_group_limit": None,
+                                  "query_group_limit_effective": policies.QUERY_GROUPS_DEFAULT_LIMIT,
+                                  "query_groups_used": 0, "is_admin": False}
     assert rows[default.username]["niche_limit"] is None
     assert rows[default.username]["niche_limit_effective"] == policies.NICHES_DEFAULT_LIMIT
 
@@ -83,6 +86,31 @@ def test_patch_without_field_keeps_it_and_null_resets_limit(client, make_user):
                          headers=admin).json()
     assert reset["niche_limit"] is None
     assert reset["niche_limit_effective"] == policies.NICHES_DEFAULT_LIMIT
+
+
+def test_patch_changes_and_resets_query_group_limit(client, make_user):
+    _, admin = make_user("corporate", is_admin=True)
+    target, _ = make_user("corporate")
+
+    changed = client.patch(f"{USERS}/{target.username}", json={"query_group_limit": 80},
+                           headers=admin).json()
+    assert changed["query_group_limit"] == 80 and changed["query_group_limit_effective"] == 80
+    assert changed["niche_limit"] is None              # другие поля не тронуты
+
+    reset = client.patch(f"{USERS}/{target.username}", json={"query_group_limit": None},
+                         headers=admin).json()
+    assert reset["query_group_limit"] is None
+    assert reset["query_group_limit_effective"] == policies.QUERY_GROUPS_DEFAULT_LIMIT
+
+
+def test_patch_rejects_negative_query_group_limit(client, make_user):
+    _, admin = make_user("corporate", is_admin=True)
+    target, _ = make_user("corporate")
+
+    response = client.patch(f"{USERS}/{target.username}", json={"query_group_limit": -1},
+                            headers=admin)
+
+    assert response.status_code == 422
 
 
 def test_patch_rejects_unknown_tariff(client, make_user):
