@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.access import tariffs
 from app.db.session import get_session
 from app.users.models import User
 from app.users.security import create_access_token, decode_access_token, verify_password
@@ -27,6 +28,8 @@ class LoginResponse(BaseModel):
 class UserOut(BaseModel):
     username: str
     is_admin: bool
+    tariff: str
+    my_assortment: bool
 
 
 @router.post("/login")
@@ -65,4 +68,9 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
 
 @router.get("/me")
 def me(user: User = Depends(get_current_user)) -> UserOut:
-    return UserOut(username=user.username, is_admin=bool(user.is_admin))
+    return UserOut(
+        username=user.username,
+        is_admin=bool(user.is_admin),
+        tariff=user.tariff,
+        my_assortment=tariffs.has_feature(user.tariff, tariffs.MY_ASSORTMENT),
+    )

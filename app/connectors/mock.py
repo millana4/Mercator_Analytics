@@ -97,6 +97,11 @@ class MockConnector:
             s["status"] = "active"
         if "activated_at" not in s.columns:
             s["activated_at"] = s["created_at"]
+        # сезон и вывод сета - с V18; в старом дампе пусто
+        for col in ("retired_at", "season_type", "season_year"):
+            if col not in s.columns:
+                s[col] = None
+        s["season_year"] = pd.to_numeric(s["season_year"], errors="coerce")
         return schema.conform(s.rename(columns={"id": "set_id"}), schema.SETS)
 
     def get_subcategories(self, set_id: str) -> pd.DataFrame:

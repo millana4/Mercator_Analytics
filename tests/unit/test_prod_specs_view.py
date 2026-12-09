@@ -59,6 +59,7 @@ def test_list_item_counts_clusters_without_other():
     assert item["label"] == "девочки, Пижама"
     assert item["subcategory"] == "девочки, Пижама"
     assert item["clusters"] == 1
+    assert item["cluster_titles"] == ["Пижама"]
     assert item["n_cards"] == 4
     assert isinstance(item["stratum_id"], str)
     assert item["analyzed_at"] == datetime(2026, 11, 9, 10, 5)
@@ -93,3 +94,34 @@ def test_detail_view_without_other_and_minimal_group():
     assert detail_view(row([group()]))["other_cards"] == []
     assert cluster_view({"title": "Т"}) == {"title": "Т", "n_cards": 0, "summary": None,
                                             "typical": [], "features": [], "cards": []}
+
+
+# ---------- Динамика признаков ----------
+
+def _hist(day, label, n_cards, frequencies):
+    from datetime import date
+    return SimpleNamespace(run_date=date(2026, 11, day), stratum_label=label, n_cards=n_cards,
+                           frequencies=frequencies)
+
+
+def test_history_view_sums_strata_of_subcategory_per_day():
+    from app.prod_specs.view import history_view
+    rows = [
+        _hist(2, "Блузы, девочки: Рубашка", 10, {"silhouette": freq(("прямой", 5))}),
+        _hist(2, "Блузы, девочки: Блузка", 10, {"silhouette": freq(("прямой", 3), ("приталенный", 2))}),
+        _hist(9, "Блузы, девочки: Рубашка", 10, {"silhouette": freq(("прямой", 2))}),
+        _hist(9, "Худи, девочки", 99, {"silhouette": freq(("прямой", 99))}),   # чужая подкатегория
+    ]
+
+    body = history_view(rows, "Блузы, девочки")
+
+    assert body["weeks"] == ["2026-11-02", "2026-11-09"]
+    assert body["n_cards"] == [20, 10]
+    assert body["features"] == [
+        {"field": "silhouette", "value": "прямой", "shares": [40.0, 20.0]},
+        {"field": "silhouette", "value": "приталенный", "shares": [10.0, 0.0]}]
+
+
+def test_history_view_empty_without_rows():
+    from app.prod_specs.view import history_view
+    assert history_view([], "Любая") == {"weeks": [], "n_cards": [], "features": []}

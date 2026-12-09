@@ -26,6 +26,8 @@ def test_me_with_valid_token(client):
     resp = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert resp.json()["username"] == "user"
+    assert resp.json()["tariff"] == "corporate"
+    assert resp.json()["my_assortment"] is True
 
 
 def test_me_without_token(client):

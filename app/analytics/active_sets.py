@@ -10,6 +10,7 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 SHOWN_STATUS = "active"
+RETIRED_STATUS = "retired"
 CALC_STATUSES = ("active", "collecting")
 HISTORY_STATUSES = ("active", "retired")
 
@@ -46,6 +47,37 @@ def windows_from_sets(sets: pd.DataFrame, category: str, geo: str,
     return windows
 
 
+def _set_info(r) -> dict:
+    """Сет для подписи на графике: id, сезон, когда был активен."""
+    def opt(v):
+        return None if pd.isna(v) else v
+    year = opt(r.season_year)
+    return {
+        "set_id": str(r.set_id),
+        "season_type": opt(r.season_type),
+        "season_year": None if year is None else int(year),
+        "activated_at": None if pd.isna(r.activated_at) else r.activated_at.to_pydatetime(),
+        "retired_at": None if pd.isna(r.retired_at) else r.retired_at.to_pydatetime(),
+    }
+
+
+def retired_sets_from_sets(sets: pd.DataFrame, category: str, geo: str,
+                           marketplace: str) -> list[dict]:
+    """Выведенные сеты связки, от старых к новым: их последний расчёт рисуется рядом с текущим."""
+    combo = _combo(sets, category, geo, marketplace)
+    old = combo[combo["status"] == RETIRED_STATUS].sort_values(
+        "retired_at", na_position="first", kind="stable")
+    return [_set_info(r) for r in old.itertuples(index=False)]
+
+
+def current_set_from_sets(sets: pd.DataFrame, category: str, geo: str,
+                          marketplace: str) -> dict | None:
+    """Показываемый (активный) сет связки; None - его нет."""
+    combo = _combo(sets, category, geo, marketplace)
+    shown = combo[combo["status"] == SHOWN_STATUS]
+    return _set_info(next(shown.itertuples(index=False))) if len(shown) else None
+
+
 @lru_cache(maxsize=1)
 def _connector():
     """Один коннектор на процесс: статусы сетов читаются на каждый запрос API."""
@@ -65,6 +97,15 @@ def active_set_ids(category: str, geo: str, marketplace: str) -> list[str] | Non
     """id активных сетов связки; None - ядро недоступно, фильтровать нечем."""
     sets = _sets()
     return None if sets is None else active_ids_from_sets(sets, category, geo, marketplace)
+
+
+def previous_sets(category: str, geo: str, marketplace: str) -> tuple[dict | None, list[dict]] | None:
+    """(активный сет, выведенные сеты) связки; None - ядро недоступно."""
+    sets = _sets()
+    if sets is None:
+        return None
+    return (current_set_from_sets(sets, category, geo, marketplace),
+            retired_sets_from_sets(sets, category, geo, marketplace))
 
 
 def search_windows(category: str, geo: str, marketplace: str) -> list[Window] | None:

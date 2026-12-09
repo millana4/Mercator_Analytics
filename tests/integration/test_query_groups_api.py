@@ -14,7 +14,7 @@ from app.users.models import UserSubscription
 
 KIDS = {"category": "kids_clothing", "marketplace": "ozon", "geo": "Санкт-Петербург"}
 URL = "/api/v1/query_groups"
-HEADER = "Уровень 2;Уровень 3;Уровень 4"
+HEADER = "2 уровень УТ;3 уровень УТ;4 уровень УТ"
 
 
 def _csv(*lines: str, header: str = HEADER) -> bytes:
@@ -158,7 +158,7 @@ def test_bad_table_saves_nothing(client, corp, core):
     response = _upload(client, headers, _csv("А;Б;В", "А;;В"))
 
     assert response.status_code == 400
-    assert "Строка 3: не заполнено «Уровень 3»" in response.json()["detail"]
+    assert "Строка 3: не заполнено «3 уровень УТ»" in response.json()["detail"]
     assert client.get(URL, headers=headers).json() == []
     assert core.created == []
 
@@ -205,7 +205,7 @@ def test_manual_row_with_empty_cell_is_400(client, corp, core):
     response = client.post(URL + "/rows", json=body, headers=headers)
 
     assert response.status_code == 400
-    assert "Строка 1: не заполнено «Уровень 3»" in response.json()["detail"]
+    assert "Строка 1: не заполнено «3 уровень УТ»" in response.json()["detail"]
 
 
 # ---------- 4. Лимит ----------

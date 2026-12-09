@@ -1,8 +1,9 @@
 # ---------- Товарные ниши: задания пользователей ----------
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text, func
+from sqlalchemy import (CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, String, Text,
+                        func)
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -45,6 +46,22 @@ class Niche(Base):
         CheckConstraint("status IN ('pending', 'submitted', 'deleted')",
                         name="niche_status_check"),
     )
+
+
+class NichePrice(Base):
+    """Цены ниши на маркетплейсе за сутки price_date: по последнему замеру каждого из аналогов
+    ниши за эти сутки. Одна строка на нишу и сутки, повторный расчёт за те же сутки заменяет её.
+    Цены пусты, если карточек с ценой меньше NICHE_PRICE_MIN_PRICED."""
+    __tablename__ = "niche_price"
+
+    niche_id: Mapped[UUID] = mapped_column(ForeignKey("niche.id", ondelete="CASCADE"),
+                                           primary_key=True)
+    price_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    computed_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    n_cards: Mapped[int] = mapped_column(Integer)               # карточек с ценой в расчёте
+    price_p25: Mapped[float | None] = mapped_column(Float)      # «Низкая»
+    price_median: Mapped[float | None] = mapped_column(Float)   # «Средняя»
+    price_p75: Mapped[float | None] = mapped_column(Float)      # «Средне-высокая»
 
 
 class UserNiche(Base):

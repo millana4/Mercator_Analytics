@@ -92,14 +92,23 @@ def build_regular_panel(measurements: pd.DataFrame, *, price_col: str = PRICE_CO
     return panel.sort_values(["card_id", "parsed_at"]).reset_index(drop=True)
 
 
-def attach_to_cards(measurements: pd.DataFrame, cards: pd.DataFrame) -> pd.DataFrame:
+def attach_to_cards(measurements: pd.DataFrame, cards: pd.DataFrame,
+                    keep_card_ids=None) -> pd.DataFrame:
     """Замеры - к активной карточке среза по sku.
 
     Карточка - товар (V19 ядра): один sku - один card_id. Но у товаров, слитых из дублей
     при V19, часть истории в ClickHouse лежит под удалённым card_id. Привязка по sku
     собирает всю историю товара в ряд карточки среза; замеры чужих sku отбрасываются.
-    Внутри сета и ниши sku уникален."""
-    active = cards[cards["status"] == "active"].dropna(subset=["sku"])
+    Внутри сета и ниши sku уникален.
+
+    keep_card_ids - карточки сохранённых выборок: ряд нужен и тем из них, что уже выбыли
+    (иначе прошлые точки изменились бы задним числом). При совпадении sku побеждает active."""
+    keep = cards["status"] == "active"
+    if keep_card_ids:
+        keep |= cards["card_id"].astype(str).isin(keep_card_ids)
+    active = cards[keep].dropna(subset=["sku"])
+    active = active.assign(_is_active=active["status"] == "active").sort_values(
+        "_is_active", ascending=False, kind="stable")
     card_of_sku = active.drop_duplicates("sku").set_index("sku")["card_id"]
     out = measurements[measurements["sku"].isin(card_of_sku.index)].copy()
     out["card_id"] = out["sku"].map(card_of_sku).astype("string")

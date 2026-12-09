@@ -9,6 +9,9 @@ SETS: dict[str, str] = {
     "created_at": "datetime64[ns]",
     "status": "string",  # draft | collecting | active | retired (V18 ядра)
     "activated_at": "datetime64[ns]",  # когда сет стал активным; склейка ряда выдачи
+    "retired_at": "datetime64[ns]",    # когда сет выведен (у активных пусто); конец его расчёта
+    "season_type": "string",           # spring_summer | autumn_winter (у сетов без сезона пусто)
+    "season_year": "Int64",
 }
 
 SUBCATEGORIES: dict[str, str] = {

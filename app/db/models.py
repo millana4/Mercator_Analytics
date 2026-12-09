@@ -4,8 +4,8 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Index,
                         Integer, String, Text, UniqueConstraint, func)
-from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID as PGUUID
+from sqlalchemy.orm import Mapped, deferred, mapped_column, relationship
 
 from app.db.base import Base
 import app.users.models  # noqa: F401
@@ -46,6 +46,12 @@ class AnalysisRun(Base):
     insufficient_reason: Mapped[str | None] = mapped_column(Text)
     warning: Mapped[str | None] = mapped_column(Text)
     params_json: Mapped[str | None] = mapped_column(Text)   # параметры алгоритма на момент расчёта
+
+    # Выборка этого запуска: карточки, отобранные в точке расчёта. Фиксируется и больше не
+    # меняется; действует на точки сетки (sample_after; grid_point_at], sample_after = NULL -
+    # с начала ряда. У запусков до введения фиксации выборки нет (NULL).
+    card_ids: Mapped[list[UUID] | None] = deferred(mapped_column(ARRAY(PGUUID(as_uuid=True))))
+    sample_after: Mapped[datetime | None] = mapped_column(DateTime)
 
     events: Mapped[list["AnalysisEvent"]] = relationship(
         back_populates="run", cascade="all, delete-orphan")

@@ -63,11 +63,17 @@ def prepare(df: pd.DataFrame, p: EwmaParams = PARAMS) -> pd.DataFrame:
 
 
 def run(df: pd.DataFrame, *, label: str = "вся категория", level: str = "category",
-        p: EwmaParams = PARAMS, min_cards: int | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+        p: EwmaParams = PARAMS, min_cards: int | None = None,
+        members=None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Возвращает (события, подготовленная панель).
     level - уровень (category | subcategory | niche): от него зависит фон для порога события.
-    min_cards - минимум карточек в срезе точки (порог уровня); по умолчанию p.min_cards."""
+    min_cards - минимум карточек в срезе точки (порог уровня); по умолчанию p.min_cards.
+    members - функция: панель -> маска строк, входящих в выборку своей точки (None - все строки)."""
     prepared = prepare(df, p)
+    if members is not None:
+        # ряд каждой карточки сглажен целиком (флаги зависят только от её истории);
+        # в расчёт точки идут лишь карточки выборки этой точки
+        prepared = prepared[members(prepared)].reset_index(drop=True)
     events = detect_events(prepared, algorithm=ALGORITHM, label=label,
                            background_rate=p.background_rate_for(level), false_alarm=FALSE_ALARM_MAX,
                            min_cards=p.min_cards if min_cards is None else min_cards,

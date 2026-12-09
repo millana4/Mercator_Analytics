@@ -10,7 +10,8 @@ from app.connectors import schema
 
 SQL_SETS = """
 SELECT s.id AS set_id, m.title AS marketplace, c.title AS category,
-       g.title AS geo, s.created_at, s.status, s.activated_at
+       g.title AS geo, s.created_at, s.status, s.activated_at,
+       s.retired_at, s.season_type, s.season_year
 FROM set s
 JOIN marketplace m ON m.id = s.marketplace_id
 JOIN category c ON c.id = s.category_id

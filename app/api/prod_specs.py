@@ -1,4 +1,5 @@
 # ---------- Рекомендации по закупкам: страты с готовым анализом и сам анализ ----------
+from datetime import date, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -32,6 +33,25 @@ def strata(category: str, geo: str, marketplace: str,
     if names is not None:                      # бесплатный тариф: только выбранные подкатегории
         items = [i for i in items if i["subcategory"] in names]
     return {"ready": bool(items), "strata": items}
+
+
+HISTORY_DAYS = 365      # глубина графика динамики признаков
+
+
+@router.get("/history")
+def history(category: str, geo: str, marketplace: str, subcategory: str,
+            user: User = Depends(get_current_user),
+            session: Session = Depends(get_session)) -> dict:
+    """Динамика признаков товаров-маячков подкатегории по неделям за год: weeks (дни запуска),
+    n_cards (карточек в эти дни), features - линии field, value, shares (доля карточек, %).
+    Категория не включена в PROD_SPECS_CATEGORIES - пусто. Подкатегория вне тарифа - 403."""
+    if category not in policies.PROD_SPECS_CATEGORIES:
+        return {"weeks": [], "n_cards": [], "features": []}
+    if not subcategories.can_see(session, user, category, subcategory):
+        raise HTTPException(403, "Подкатегория недоступна на вашем тарифе")
+    rows = store.list_history(session, category=category, geo=geo, marketplace=marketplace,
+                              since=date.today() - timedelta(days=HISTORY_DAYS))
+    return view.history_view(rows, subcategory)
 
 
 @router.get("/strata/{stratum_id}")

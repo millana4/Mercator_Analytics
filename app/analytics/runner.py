@@ -1,10 +1,13 @@
 # ---------- Запуск полного расчёта и запись результатов в базу ----------
 import logging
 from datetime import datetime, timedelta
+from uuid import UUID
 
 import pandas as pd
 
-from app.analytics.active_sets import CALC_STATUSES, SHOWN_STATUS
+from app.analytics.active_sets import CALC_STATUSES, RETIRED_STATUS, SHOWN_STATUS
+from app.analytics.retired import AsOfConnector, already_calculated, final_point
+from app.analytics.samples import SampleHistory
 from app.analytics.search_service import run_search_for_set
 from app.analytics.service import run_for_niche, run_for_set
 from app.assignments.core import assignment_from_strata
@@ -93,7 +96,9 @@ def run_all(grid_point_at: datetime | None = None) -> int:
         if assignment is None:
             continue
         try:
-            results = run_for_set(connector, assignment, row, grid_point_at)
+            with SessionLocal() as session:
+                samples = SampleHistory.load(session, UUID(str(row["set_id"])))
+            results = run_for_set(connector, assignment, row, grid_point_at, samples=samples)
         except Exception:
             logger.exception("Расчёт сета %s провалился, продолжаем со следующим",
                              row["set_id"])
@@ -114,10 +119,48 @@ def run_all(grid_point_at: datetime | None = None) -> int:
             if policies.DEBUG_CHARTS:
                 _save_debug_charts(results, row, grid_point_at)
 
+    saved += _run_retired(connector, sets[sets["status"] == RETIRED_STATUS], settings.mock_data_dir)
     _run_search(connector, sets[sets["status"] == SHOWN_STATUS])
     saved += _run_niches(connector, grid_point_at)
 
     logger.info("РАСЧЁТ ЗАВЕРШЁН: снепшотов сохранено=%d", saved)
+    return saved
+
+
+def _run_retired(connector, sets: pd.DataFrame, data_dir: str) -> int:
+    """Выведенные сеты: один расчёт на последней точке до выведения, если его ещё нет.
+    Он нужен графикам категории и подкатегории (прежний сезон рядом с текущим)."""
+    saved = 0
+    for _, row in sets.iterrows():
+        point = final_point(row, current_grid_point)
+        if point is None:
+            logger.info("Выведенный сет %s: момент вывода неизвестен - расчёт пропущен", row["set_id"])
+            continue
+        with SessionLocal() as session:
+            if already_calculated(session, row["set_id"], point):
+                continue
+        assignment = load_assignment(connector, row, data_dir)
+        if assignment is None:
+            continue
+        try:
+            with SessionLocal() as session:
+                samples = SampleHistory.load(session, UUID(str(row["set_id"])))
+            logger.info("Выведенный сет %s: расчёт на последней точке %s", row["set_id"], point)
+            results = run_for_set(AsOfConnector(connector, point), assignment, row, point,
+                                  samples=samples)
+        except Exception:
+            logger.exception("Расчёт выведенного сета %s провалился, продолжаем", row["set_id"])
+            continue
+        with SessionLocal() as session:
+            for result in results:
+                try:
+                    save_run(session, result, marketplace=row["marketplace"], geo=row["geo"],
+                             grid_point_at=point, params=PARAMS_BY_ALGORITHM.get(result.algorithm))
+                    saved += 1
+                except Exception:
+                    logger.exception("Не удалось сохранить снепшот %s/%s/%s",
+                                     result.level, result.level_key, result.algorithm)
+            session.commit()
     return saved
 
 
@@ -146,7 +189,9 @@ def _run_niches(connector, grid_point_at: datetime) -> int:
     saved = 0
     for _, row in niches.iterrows():
         try:
-            results = run_for_niche(connector, row, grid_point_at)
+            with SessionLocal() as session:
+                samples = SampleHistory.load(session, UUID(str(row["niche_id"])))
+            results = run_for_niche(connector, row, grid_point_at, samples=samples)
         except Exception:
             logger.exception("Расчёт ниши %s провалился, продолжаем со следующей",
                              row["niche_id"])

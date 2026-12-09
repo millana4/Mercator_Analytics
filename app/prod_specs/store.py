@@ -1,5 +1,5 @@
 # ---------- Рекомендации по закупкам: чтение и запись анализов страт ----------
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import delete, select
@@ -54,6 +54,18 @@ def record_history(session: Session, record: dict) -> None:
     session.execute(stmt.on_conflict_do_update(
         constraint="uq_prod_specs_history_stratum_date", set_=update))
     session.flush()
+
+
+def list_history(session: Session, *, category: str, geo: str, marketplace: str,
+                 since: date) -> list[ProdSpecsHistory]:
+    """Строки истории признаков связки с даты since, по возрастанию дня запуска.
+    Строки остаются и после вывода сета, поэтому фильтра по активному сету нет:
+    страты разных сетов одной подкатегории связываются по подписи."""
+    return list(session.scalars(
+        select(ProdSpecsHistory).where(
+            ProdSpecsHistory.category == category, ProdSpecsHistory.geo == geo,
+            ProdSpecsHistory.marketplace == marketplace, ProdSpecsHistory.run_date >= since)
+        .order_by(ProdSpecsHistory.run_date, ProdSpecsHistory.stratum_label)))
 
 
 def save_analysis(session: Session, record: dict) -> ProdSpecsAnalysis:

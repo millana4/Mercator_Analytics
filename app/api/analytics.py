@@ -80,6 +80,11 @@ def snapshot(category: str, geo: str, marketplace: str, level_key: str,
     if run is None:
         raise HTTPException(404, "Снепшот не найден")
 
+    return _snapshot_body(session, run)
+
+
+def _snapshot_body(session: Session, run) -> dict:
+    """Снепшот целиком: метаданные, события и кривая рынка."""
     meta = {
         "category": run.category, "geo": run.geo, "marketplace": run.marketplace,
         "level": run.level, "level_key": run.level_key, "algorithm": run.algorithm,
@@ -117,6 +122,31 @@ def snapshot(category: str, geo: str, marketplace: str, level_key: str,
     curve_out = [{"parsed_at": r["parsed_at"], "level_log": r["level_value"]}
                  for _, r in curve.iterrows()]
     return {"meta": meta, "events": events_out, "curve": curve_out}
+
+
+@router.get("/snapshot/previous")
+def snapshot_previous(category: str, geo: str, marketplace: str, level_key: str,
+                      algorithm: str = Query(..., pattern="^(EWMA|MACD)$"),
+                      level: str = Query("category", pattern="^(category|subcategory)$"),
+                      user: User = Depends(get_current_user),
+                      session: Session = Depends(get_session)) -> dict:
+    """Прежние сезонные сеты связки: их последний расчёт (кривая и события) рядом с текущим.
+    current - показываемый сет (для подписи), previous - выведенные сеты, у которых по срезу
+    есть успешный расчёт, от старых к новым. Ядро недоступно или прежних сетов нет - пусто."""
+    check_level_access(session, user, category, level, level_key)
+    sets = active_sets.previous_sets(category, geo, marketplace)
+    if sets is None:
+        return {"current": None, "previous": []}
+    current, retired = sets
+    previous = []
+    for info in retired:
+        run = repo.latest_run(session, category=category, geo=geo, marketplace=marketplace,
+                              level=level, level_key=level_key, algorithm=algorithm,
+                              set_ids=[info["set_id"]])
+        if run is None or not run.sufficient:
+            continue
+        previous.append({"set": info, "snapshot": _snapshot_body(session, run)})
+    return {"current": current, "previous": previous}
 
 
 @router.get("/chart.png")

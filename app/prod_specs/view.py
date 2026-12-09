@@ -44,11 +44,13 @@ def subcategory_of(stratum_label: str) -> str:
 
 def list_item(row) -> dict:
     """Строка списка страт для выпадающего меню. subcategory - название подкатегории
-    точно как в блоке «Подкатегория»: по нему фронтенд объединяет страты в один пункт."""
+    точно как в блоке «Подкатегория». cluster_titles - названия кластеров (без «Прочее») в
+    порядке detail_view: по ним фронтенд строит список товарных ниш без уровня подкатегорий."""
     return {"stratum_id": str(row.stratum_id), "label": row.stratum_label,
             "subcategory": subcategory_of(row.stratum_label),
             "n_cards": row.n_cards,
             "clusters": sum(1 for g in _groups(row) if not g.get("other")),
+            "cluster_titles": [g.get("title") for g in _groups(row) if not g.get("other")],
             "analyzed_at": row.analyzed_at}
 
 
@@ -61,3 +63,35 @@ def detail_view(row) -> dict:
             "clusters": [cluster_view(g) for g in groups if not g.get("other")],
             "other_cards": [card_item(c) for g in groups if g.get("other")
                             for c in g.get("cards") or []]}
+
+
+def history_view(rows, subcategory: str) -> dict:
+    """Динамика признаков подкатегории по неделям для одного графика.
+    rows - строки истории (run_date, stratum_label, n_cards, frequencies); берутся страты
+    подкатегории. На каждый день запуска карточки и счётчики значений всех страт
+    суммируются, доля признака = его карточки / все карточки подкатегории в этот день, %.
+    weeks - дни запуска по возрастанию (ISO), n_cards - карточек в эти дни, features - линии:
+    field, value, shares (% по дням; 0, если значения в этот день не было). Порядок:
+    признаки по схеме, внутри - по убыванию последней доли."""
+    days: dict = {}
+    for r in rows:
+        if subcategory_of(r.stratum_label) != subcategory:
+            continue
+        day = days.setdefault(r.run_date, {"n": 0, "counts": {}})
+        day["n"] += int(r.n_cards)
+        for field, items in (r.frequencies or {}).items():
+            for item in items:
+                key = (field, item["value"])
+                day["counts"][key] = day["counts"].get(key, 0) + int(item["count"])
+    dates = sorted(days)
+    keys = {k for d in days.values() for k in d["counts"]}
+
+    def shares(key) -> list:
+        return [round(100 * days[d]["counts"].get(key, 0) / days[d]["n"], 1) if days[d]["n"] else None
+                for d in dates]
+
+    lines = [{"field": f, "value": v, "shares": shares((f, v))} for f, v in keys]
+    order = {f: i for i, f in enumerate(FIELD_ORDER)}
+    lines.sort(key=lambda ln: (order.get(ln["field"], len(order)), -(ln["shares"][-1] or 0), ln["value"]))
+    return {"weeks": [d.isoformat() for d in dates], "n_cards": [days[d]["n"] for d in dates],
+            "features": lines}

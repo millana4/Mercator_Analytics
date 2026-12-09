@@ -1,11 +1,12 @@
 # ---------- API рекомендаций по закупкам (настоящий Postgres, ядро не опрашивается) ----------
+from datetime import date, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 
 from app.analytics import active_sets
 from app.config import policies
-from app.prod_specs.store import save_analysis
+from app.prod_specs.store import record_history, save_analysis
 from app.users.models import FreeSubcategory
 
 pytestmark = pytest.mark.usefixtures("signed_in")     # все маршруты закрыты токеном
@@ -161,3 +162,52 @@ def test_free_user_gets_only_chosen_subcategories(client, db_session, make_user)
     assert [s["stratum_id"] for s in body["strata"]] == [chosen]
     assert client.get(f"{URL}/{chosen}", headers=headers).status_code == 200
     assert client.get(f"{URL}/{other}", headers=headers).status_code == 403
+
+
+# ---------- Динамика признаков ----------
+
+HISTORY_URL = "/api/v1/prod_specs/history"
+
+
+def put_history(session, label, days_ago, n_cards, count, set_id=None, geo=GEO):
+    record_history(session, {
+        "set_id": set_id or str(uuid4()), "marketplace": "ozon", "category": "kids_clothing",
+        "geo": geo, "stratum_id": str(uuid4()), "stratum_label": label,
+        "run_date": date.today() - timedelta(days=days_ago),
+        "analyzed_at": datetime.now(), "n_cards": n_cards,
+        "frequencies": {"silhouette": freq(("прямой", count))}})
+
+
+def test_history_returns_weekly_shares_of_subcategory(client, db_session):
+    put_history(db_session, "Блузы, девочки: Рубашка", 14, 10, 5)
+    put_history(db_session, "Блузы, девочки: Блузка", 7, 10, 2)
+    put_history(db_session, "Худи, девочки", 7, 10, 10)               # другая подкатегория
+    put_history(db_session, "Блузы, девочки: Рубашка", 7, 10, 3, geo="Москва")   # другое гео
+    put_history(db_session, "Блузы, девочки: Рубашка", 400, 10, 9)    # старше года
+
+    body = client.get(HISTORY_URL, params={**COMBO, "subcategory": "Блузы, девочки"}).json()
+
+    assert body["n_cards"] == [10, 10]
+    assert body["features"] == [
+        {"field": "silhouette", "value": "прямой", "shares": [50.0, 20.0]}]
+
+
+def test_history_is_empty_for_disabled_category(client, db_session, monkeypatch):
+    monkeypatch.setattr(policies, "PROD_SPECS_CATEGORIES", ())
+    put_history(db_session, "Блузы, девочки: Рубашка", 7, 10, 5)
+
+    body = client.get(HISTORY_URL, params={**COMBO, "subcategory": "Блузы, девочки"}).json()
+
+    assert body == {"weeks": [], "n_cards": [], "features": []}
+
+
+def test_history_forbidden_for_subcategory_outside_free_tariff(client, db_session, make_user):
+    put_history(db_session, "Блузы, девочки: Рубашка", 7, 10, 5)
+    db_session.add(FreeSubcategory(category="kids_clothing", subcategory="Футболки, мальчики"))
+    db_session.flush()
+    _, headers = make_user("free")
+
+    response = client.get(HISTORY_URL, params={**COMBO, "subcategory": "Блузы, девочки"},
+                          headers=headers)
+
+    assert response.status_code == 403

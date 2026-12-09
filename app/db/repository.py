@@ -27,6 +27,10 @@ def save_run(session: Session, result, *, marketplace: str, geo: str,
     """Сохраняет снепшот. Повторный запуск за ту же точку сетки заменяет
     прежнюю запись - дубли не копятся.
 
+    Выборка запуска (card_ids, sample_after) записывается вместе с ним и больше не меняется:
+    следующие запуски считают прошлые точки по ней. Повторный запуск за ту же точку получает
+    ту же выборку (её берёт service из записанной), так что замена снепшота её не сдвигает.
+
     События хранятся навсегда: это и есть история для изучения алгоритмов.
     Кривая рынка - только у последнего снепшота комбинации: старые копии
     не несут информации, которой нет в свежей, а растут линейно со временем.
@@ -63,6 +67,8 @@ def save_run(session: Session, result, *, marketplace: str, geo: str,
         deficit_share=result.deficit_share, scale_factor=result.scale_factor,
         sufficient=result.sufficient, insufficient_reason=result.insufficient_reason,
         warning=result.warning, params_json=_params_json(params),
+        card_ids=[UUID(str(c)) for c in result.card_ids] if getattr(result, "card_ids", None) else None,
+        sample_after=getattr(result, "sample_after", None),
     )
     session.add(run)
     session.flush()

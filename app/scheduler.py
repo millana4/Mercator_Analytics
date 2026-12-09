@@ -9,6 +9,7 @@ from app.analytics.runner import run_all
 from app.config.policies import (NICHE_RESEND_INTERVAL_SECONDS, analytics_run_times,
                                  cron_expression)
 from app.config import policies
+from app.niches.prices import recalc_daily as recalc_niche_prices
 from app.niches.service import resend_to_core
 from app.query_groups.prices import recalc_due as recalc_group_prices
 from app.query_groups.service import resend_to_core as resend_groups_to_core
@@ -49,6 +50,14 @@ def start_scheduler() -> BackgroundScheduler:
         id="query_group_prices", replace_existing=True,
         max_instances=1,  # пересчёт ждёт ClickHouse и не накладывается сам на себя
         coalesce=True,
+    )
+    price_hour, price_minute = policies.NICHE_PRICES_RUN_TIME
+    scheduler.add_job(
+        recalc_niche_prices, CronTrigger(hour=price_hour, minute=price_minute, timezone="Europe/Moscow"),
+        id="niche_prices", replace_existing=True,
+        max_instances=1,           # расчёт ждёт ClickHouse и не накладывается сам на себя
+        coalesce=True,
+        misfire_grace_time=3600,
     )
     hour, minute = policies.PROD_SPECS_RUN_TIME
     scheduler.add_job(

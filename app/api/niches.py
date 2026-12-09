@@ -1,5 +1,5 @@
 # ---------- Товарные ниши: доступные, создание, удаление, подробности ----------
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.auth import get_current_user
 from app.api.guards import require_my_assortment
 from app.db.session import get_session
-from app.niches import service
+from app.niches import prices, service
 from app.niches.models import Niche
 from app.niches.service import NicheError
 from app.users.models import User
@@ -48,6 +48,15 @@ class AnalogOut(BaseModel):
     name: str | None
     url: str | None
     similarity: float
+
+
+class NichePriceOut(BaseModel):
+    """Цены ниши на маркетплейсе за сутки price_date; цены пусты, если карточек с ценой мало."""
+    price_date: date
+    n_cards: int
+    price_p25: float | None
+    price_median: float | None
+    price_p75: float | None
 
 
 class LimitsOut(BaseModel):
@@ -140,6 +149,23 @@ def niche_analogs(niche_id: UUID,
         return [AnalogOut(**a) for a in service.analogs(session, user, niche_id)]
     except NicheError as e:
         _raise(e)
+
+
+@router.get("/{niche_id}/prices")
+def niche_prices(niche_id: UUID,
+                 user: User = Depends(get_current_user),
+                 session: Session = Depends(get_session)) -> NichePriceOut | None:
+    """Цены ниши (низкая, средняя, средне-высокая) по последнему расчёту; расчёта ещё нет - null."""
+    try:
+        niche = service.get_visible(session, user, niche_id)
+    except NicheError as e:
+        _raise(e)
+    row = prices.latest(session, niche.id)
+    if row is None:
+        return None
+    return NichePriceOut(price_date=row.price_date, n_cards=row.n_cards,
+                         price_p25=row.price_p25, price_median=row.price_median,
+                         price_p75=row.price_p75)
 
 
 @router.delete("/{niche_id}")

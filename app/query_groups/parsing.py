@@ -4,7 +4,7 @@ import io
 import re
 
 # Колонки таблицы: уровни 2-4 дерева категорий маркетплейса
-HEADERS = ("Уровень 2", "Уровень 3", "Уровень 4")
+HEADERS = ("2 уровень УТ", "3 уровень УТ", "4 уровень УТ")
 # Пример строки в шаблоне
 TEMPLATE_EXAMPLE = ("Платья и сарафаны", "Платья", "Школьные")
 
@@ -111,11 +111,20 @@ def _delimiter(first_line: str) -> str:
     return ","
 
 
+# .xlsx - это zip-архив, старый .xls - контейнер OLE
+_EXCEL_SIGNATURES = (b"PK\x03\x04", b"\xd0\xcf\x11\xe0")
+
+
 def parse_csv(raw: bytes) -> list[Row]:
-    """CSV по шаблону: заголовок «Уровень 2; Уровень 3; Уровень 4» (порядок колонок любой,
+    """CSV по шаблону: заголовок «2 уровень УТ; 3 уровень УТ; 4 уровень УТ» (порядок колонок любой,
     других колонок быть не должно), дальше строки. Пустые строки пропускаются.
     Любая ошибка - TableError, таблица не принимается целиком."""
+    if raw.startswith(_EXCEL_SIGNATURES):
+        raise TableError(["Это файл Excel, а нужен CSV. В Excel: Файл → Сохранить как → "
+                          "«CSV UTF-8». Или скачайте шаблон и заполните его"])
     text = _decode(raw)
+    # Excel для Mac («CSV Macintosh») разделяет строки одним «\r» - csv такое не читает
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     if not text.strip():
         raise TableError(["Файл пустой"])
     first_line = next(line for line in text.splitlines() if line.strip())

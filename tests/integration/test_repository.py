@@ -134,3 +134,28 @@ def test_list_catalog_returns_distinct_combos(db_session):
     db_session.commit()
     catalog = list_catalog(db_session)
     assert {"category": "clothing", "geo": "spb", "marketplace": "ozon"} in catalog
+
+def test_save_run_stores_sample_and_history_loads_it(db_session):
+    from app.analytics.samples import SampleHistory
+
+    set_id = uuid4()
+    ids = [str(uuid4()) for _ in range(3)]
+    first = _make_result(set_id=set_id)
+    first.card_ids, first.sample_after = ids, None
+    save_run(db_session, first, marketplace="ozon", geo="spb",
+             grid_point_at=pd.Timestamp("2026-09-01"))
+    second = _make_result(set_id=set_id)
+    second.card_ids, second.sample_after = ids[:2], pd.Timestamp("2026-09-01")
+    save_run(db_session, second, marketplace="ozon", geo="spb",
+             grid_point_at=pd.Timestamp("2026-09-02"))
+    # запуск без выборки (до введения фиксации или недостаточно данных) историей не считается
+    save_run(db_session, _make_result(set_id=set_id), marketplace="ozon", geo="spb",
+             grid_point_at=pd.Timestamp("2026-09-03"))
+    db_session.commit()
+
+    plan = SampleHistory.load(db_session, set_id).plan(
+        "category", "clothing", "EWMA", pd.Timestamp("2026-09-03"), ["new"])
+    assert [r.card_ids for r in plan.rows] == [frozenset(ids), frozenset(ids[:2]),
+                                               frozenset({"new"})]
+    assert plan.rows[1].after == pd.Timestamp("2026-09-01")
+    assert plan.current.after == pd.Timestamp("2026-09-02")
