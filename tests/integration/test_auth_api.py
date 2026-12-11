@@ -1,4 +1,7 @@
 # ---------- POST /auth/login, GET /auth/me ----------
+import pytest
+
+
 def test_login_success(client):
     resp = client.post("/api/v1/auth/login",
                        json={"username": "user", "password": "1234"})
@@ -28,6 +31,16 @@ def test_me_with_valid_token(client):
     assert resp.json()["username"] == "user"
     assert resp.json()["tariff"] == "corporate"
     assert resp.json()["my_assortment"] is True
+    assert resp.json()["category_dynamics"] is True
+
+
+@pytest.mark.parametrize("tariff,expected", [("free", False), ("saas", True), ("corporate", True)])
+def test_me_reports_category_dynamics_by_tariff(client, make_user, tariff, expected):
+    _, headers = make_user(tariff)
+
+    resp = client.get("/api/v1/auth/me", headers=headers)
+
+    assert resp.json()["category_dynamics"] is expected
 
 
 def test_me_without_token(client):

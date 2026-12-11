@@ -31,7 +31,9 @@ def _shown_sets(category: str, geo: str, marketplace: str, level: str) -> list[s
 
 def _only_available(session: Session, user: User, category: str, level: str,
                     rows: list[dict]) -> list[dict]:
-    """Бесплатному тарифу - только выбранные подкатегории; уровень item - только платным."""
+    """Бесплатному тарифу - только выбранные подкатегории; уровни category и item - только платным."""
+    if level == "category" and not tariffs.has_feature(user.tariff, tariffs.CATEGORY_DYNAMICS):
+        return []
     if level == "subcategory":
         names = subcategories.visible_names(session, user, category)
         if names is not None:

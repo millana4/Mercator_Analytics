@@ -13,8 +13,11 @@ from app.users.models import User
 def check_level_access(session: Session, user: User, category: str, level: str,
                        level_key: str) -> None:
     """Пускает пользователя к снепшоту уровня или отвечает 403/404.
-    category - всем; subcategory - по списку тарифа; niche - «Мой ассортимент» и своя ниша."""
+    category - по функции «динамика по категории»; subcategory - по списку тарифа;
+    niche - «Мой ассортимент» и своя ниша."""
     if level == "category":
+        if not tariffs.has_feature(user.tariff, tariffs.CATEGORY_DYNAMICS):
+            raise HTTPException(403, "Динамика по категории недоступна на вашем тарифе")
         return
     if level == "niche":
         if not tariffs.has_feature(user.tariff, tariffs.MY_ASSORTMENT):

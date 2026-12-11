@@ -104,6 +104,47 @@ def test_snapshot_and_chart_of_unchosen_subcategory_are_forbidden_for_free(
                       headers=headers).status_code == 403
 
 
+def test_levels_category_is_hidden_for_free(client, make_user, calculated, db_session):
+    _save(db_session, _result(calculated, "category", KIDS["category"]))
+    _, headers = make_user("free")
+
+    rows = client.get("/api/v1/levels", params={**KIDS, "level": "category"},
+                      headers=headers).json()
+
+    assert rows == []
+
+
+@pytest.mark.parametrize("tariff", ["saas", "corporate"])
+def test_levels_category_is_open_for_paid_tariffs(client, make_user, calculated, db_session,
+                                                  tariff):
+    _save(db_session, _result(calculated, "category", KIDS["category"]))
+    _, headers = make_user(tariff)
+
+    rows = client.get("/api/v1/levels", params={**KIDS, "level": "category"},
+                      headers=headers).json()
+
+    assert {r["level_key"] for r in rows} == {KIDS["category"]}
+
+
+def test_category_snapshot_chart_and_previous_are_forbidden_for_free(
+        client, make_user, calculated, db_session):
+    _save(db_session, _result(calculated, "category", KIDS["category"]))
+    _, headers = make_user("free")
+    params = {**KIDS, "level": "category", "level_key": KIDS["category"], "algorithm": "EWMA"}
+
+    assert client.get(SNAPSHOT, params=params, headers=headers).status_code == 403
+    assert client.get(SNAPSHOT + "/previous", params=params, headers=headers).status_code == 403
+    assert client.get("/api/v1/chart.png", params=params, headers=headers).status_code == 403
+
+
+def test_category_snapshot_is_open_for_saas(client, make_user, calculated, db_session):
+    _save(db_session, _result(calculated, "category", KIDS["category"]))
+    _, headers = make_user("saas")
+    params = {**KIDS, "level": "category", "level_key": KIDS["category"], "algorithm": "EWMA"}
+
+    assert client.get(SNAPSHOT, params=params, headers=headers).status_code == 200
+
+
 @pytest.mark.parametrize("tariff", ["free", "saas"])
 def test_niche_level_is_closed_without_my_assortment(client, db_session, make_user,
                                                      calculated, tariff):

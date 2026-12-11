@@ -30,6 +30,7 @@ class UserOut(BaseModel):
     is_admin: bool
     tariff: str
     my_assortment: bool
+    category_dynamics: bool
 
 
 @router.post("/login")
@@ -73,4 +74,5 @@ def me(user: User = Depends(get_current_user)) -> UserOut:
         is_admin=bool(user.is_admin),
         tariff=user.tariff,
         my_assortment=tariffs.has_feature(user.tariff, tariffs.MY_ASSORTMENT),
+        category_dynamics=tariffs.has_feature(user.tariff, tariffs.CATEGORY_DYNAMICS),
     )
