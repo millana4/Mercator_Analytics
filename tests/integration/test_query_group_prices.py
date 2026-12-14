@@ -196,16 +196,36 @@ def test_first_cycle_without_round_uses_days_before_the_mark(db_session, corp, c
     assert row.n_cards == 29
 
 
-def test_too_few_priced_cards_stores_row_without_prices_and_is_not_retried(
-        db_session, corp, core):
+def test_no_priced_cards_stores_row_without_prices_and_is_not_retried(db_session, corp, core):
     group = _group(db_session, corp[0])
-    _fill(core, group, policies.QUERY_GROUP_MIN_PRICED - 1)
+    _fill(core, group, 0)            # нейросеть оставила в группе нечего считать
 
     assert prices.recalc_due() == 1
     row, = _rows(db_session, group)
-    assert row.n_cards == policies.QUERY_GROUP_MIN_PRICED - 1
+    assert row.n_cards == 0
     assert row.price_p25 is None and row.price_median is None and row.price_p75 is None
     assert prices.recalc_due() == 0
+
+
+def test_few_priced_cards_still_give_prices(db_session, corp, core):
+    group = _group(db_session, corp[0])
+    _fill(core, group, 3)            # после отбора нейросетью осталось меньше 26 карточек
+
+    assert prices.recalc_due() == 1
+    row, = _rows(db_session, group)
+    assert row.n_cards == 3
+    assert row.price_p25 is not None and row.price_median is not None and row.price_p75 is not None
+
+
+def test_single_priced_card_gives_equal_prices(db_session, corp, core):
+    group = _group(db_session, corp[0])
+    _fill(core, group, 1, base=500.0)   # цена 501
+
+    prices.recalc_due()
+
+    row, = _rows(db_session, group)
+    assert row.n_cards == 1
+    assert row.price_p25 == row.price_median == row.price_p75 == 501.0
 
 
 def test_failure_of_one_group_does_not_stop_others_and_is_retried(db_session, corp, core):

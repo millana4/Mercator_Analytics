@@ -77,6 +77,10 @@ class CoreClient:
             "category": group.category,
             "geo": group.geo,
             "search_query": group.search_query,
+            # уровни каталога: по ним ядро через нейросеть отбирает карточки, относящиеся к группе
+            "level2": group.level2,
+            "level3": group.level3,
+            "level4": group.level4,
         }
         response = self._request("POST", "/api/v1/query_groups", json=body)
         if response.status_code in (200, 201, 202):
